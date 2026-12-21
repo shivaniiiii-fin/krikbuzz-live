@@ -11,6 +11,14 @@ export interface DbClient {
   query<T = Record<string, unknown>>(text: string, params?: unknown[]): Promise<QueryResultLike<T>>;
 }
 
+export interface PoolClientLike extends DbClient {
+  release: (err?: Error | boolean) => void;
+}
+
+export interface DbPool extends DbClient {
+  connect: () => Promise<PoolClientLike>;
+}
+
 export function createPool(databaseUrl: string): pg.Pool {
   if (!databaseUrl) {
     throw new Error('DATABASE_URL is not set.');

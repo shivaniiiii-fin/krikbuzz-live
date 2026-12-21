@@ -1,11 +1,11 @@
 import { PGlite } from '@electric-sql/pglite';
-import type { DbClient, QueryResultLike } from '../db.js';
+import type { DbPool, QueryResultLike } from '../db.js';
 import { loadConfig, type AppConfig } from '../config.js';
 import { runMigrations } from '../migrate.js';
 import { createPool } from '../db.js';
 
 export interface TestDbContext {
-  db: DbClient;
+  db: DbPool;
   close: () => Promise<void>;
   kind: 'postgres' | 'pglite';
 }
@@ -28,25 +28,31 @@ export async function createTestDb(): Promise<TestDbContext> {
   }
 
   const pg = new PGlite();
-  const db: DbClient = {
-    async query<T = Record<string, unknown>>(
-      text: string,
-      params?: unknown[],
-    ): Promise<QueryResultLike<T>> {
-      if ((!params || params.length === 0) && text.includes(';')) {
-        const results = await pg.exec(text);
-        const last = results[results.length - 1];
-        return {
-          rows: ((last?.rows ?? []) as T[]),
-          rowCount: last?.affectedRows ?? last?.rows?.length ?? 0,
-        };
-      }
-      const res = await pg.query<T>(text, params);
+  const execQuery = async <T = Record<string, unknown>>(
+    text: string,
+    params?: unknown[],
+  ): Promise<QueryResultLike<T>> => {
+    if ((!params || params.length === 0) && text.includes(';')) {
+      const results = await pg.exec(text);
+      const last = results[results.length - 1];
       return {
-        rows: res.rows,
-        rowCount: res.affectedRows ?? res.rows.length,
+        rows: ((last?.rows ?? []) as T[]),
+        rowCount: last?.affectedRows ?? last?.rows?.length ?? 0,
       };
-    },
+    }
+    const res = await pg.query<T>(text, params);
+    return {
+      rows: res.rows,
+      rowCount: res.affectedRows ?? res.rows.length,
+    };
+  };
+
+  const db: DbPool = {
+    query: execQuery,
+    connect: async () => ({
+      query: execQuery,
+      release: () => {},
+    }),
   };
 
   await runMigrations(db);

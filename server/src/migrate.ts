@@ -1,13 +1,13 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { DbClient } from './db.js';
+import type { DbPool } from './db.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const DEFAULT_MIGRATIONS_DIR = path.resolve(__dirname, '../migrations');
 
 export async function runMigrations(
-  db: DbClient,
+  db: DbPool,
   migrationsDir: string = DEFAULT_MIGRATIONS_DIR,
 ): Promise<string[]> {
   await db.query(`
@@ -35,15 +35,28 @@ export async function runMigrations(
     const fullPath = path.join(migrationsDir, filename);
     const sql = await fs.readFile(fullPath, 'utf8');
 
-    await db.query('BEGIN');
+    const client = await db.connect();
+    let discardClient = false;
     try {
-      await db.query(sql);
-      await db.query('INSERT INTO schema_migrations (filename) VALUES ($1)', [filename]);
-      await db.query('COMMIT');
+      await client.query('BEGIN');
+      await client.query(sql);
+      await client.query('INSERT INTO schema_migrations (filename) VALUES ($1)', [filename]);
+      await client.query('COMMIT');
       newlyApplied.push(filename);
     } catch (err) {
-      await db.query('ROLLBACK');
+      try {
+        await client.query('ROLLBACK');
+      } catch {
+        // Discard broken connection and preserve the original migration error.
+        discardClient = true;
+      }
       throw err;
+    } finally {
+      if (discardClient) {
+        client.release(true);
+      } else {
+        client.release();
+      }
     }
   }
 
