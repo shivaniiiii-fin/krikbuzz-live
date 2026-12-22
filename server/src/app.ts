@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { AppConfig } from './config.js';
 import type { DbClient } from './db.js';
+import type { MatchSimulator } from './match/simulator.js';
 import { errorHandler } from './middleware/errorHandler.js';
 import { createAuthRouter } from './routes/auth.js';
 import { createHealthRouter } from './routes/health.js';
@@ -14,10 +15,11 @@ export interface CreateAppOptions {
   config: AppConfig;
   db: DbClient;
   clientDistDir?: string;
+  simulator?: MatchSimulator;
 }
 
 export function createApp(options: CreateAppOptions): express.Express {
-  const { config, db, clientDistDir } = options;
+  const { config, db, clientDistDir, simulator } = options;
   const app = express();
 
   // Render runs behind a reverse proxy; trust one hop for req.ip rate limiting.
@@ -45,6 +47,7 @@ export function createApp(options: CreateAppOptions): express.Express {
     createMatchesRouter({
       db,
       jwtSecret: config.jwtSecret,
+      simulator,
     }),
   );
 

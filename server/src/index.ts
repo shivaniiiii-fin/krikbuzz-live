@@ -4,8 +4,10 @@ import { fileURLToPath } from 'node:url';
 import { createApp } from './app.js';
 import { loadConfig } from './config.js';
 import { createPool } from './db.js';
+import { MatchSimulator } from './match/simulator.js';
 import { runMigrations } from './migrate.js';
 import { seedAdmin } from './seedAdmin.js';
+import { MatchWsHub } from './ws/hub.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const clientDistDir = path.resolve(__dirname, '../../client/dist');
@@ -28,15 +30,36 @@ async function start(): Promise<void> {
     console.log(`Seeded admin account: ${config.adminEmail}`);
   }
 
-  const app = createApp({ config, db: pool, clientDistDir });
-  const server = http.createServer(app);
+  const wsHub = new MatchWsHub({ db: pool });
+  const simulator = new MatchSimulator({
+    db: pool,
+    tickIntervalMs: config.simTickMs,
+    onBall: (ball) => {
+      wsHub.broadcastBall(ball);
+    },
+  });
 
-  server.listen(config.port, () => {
+  const app = createApp({ config, db: pool, clientDistDir, simulator });
+  const server = http.createServer(app);
+  wsHub.attach(server);
+
+  server.listen(config.port, async () => {
     console.log(`Krikbuzz Live listening on http://localhost:${config.port}`);
+
+    if (config.autoStartDemo) {
+      try {
+        await simulator.start('demo');
+        console.log(`Demo match simulator started (${config.simTickMs}ms interval).`);
+      } catch (err) {
+        console.error('Failed to auto-start demo simulator:', err);
+      }
+    }
   });
 
   const shutdown = async () => {
     console.log('Shutting down server...');
+    simulator.stopAll();
+    await wsHub.close();
     server.close(async () => {
       await pool.end();
       process.exit(0);
