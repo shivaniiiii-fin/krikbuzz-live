@@ -2,6 +2,7 @@ import jwt from 'jsonwebtoken';
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createApp } from '../app.js';
+import { MatchSimulator } from '../match/simulator.js';
 import { seedAdmin } from '../seedAdmin.js';
 import { createTestConfig, createTestDb, type TestDbContext } from './testDb.js';
 
@@ -127,7 +128,8 @@ describe('auth and roles', () => {
   });
 
   it('seeds admin from env vars and enforces admin-only access on POST /api/matches/:id/simulate', async () => {
-    const app = createApp({ config, db: ctx.db });
+    const simulator = new MatchSimulator({ db: ctx.db, tickIntervalMs: 60_000 });
+    const app = createApp({ config, db: ctx.db, simulator });
 
     // No token -> 401
     const noTokenRes = await request(app).post('/api/matches/demo/simulate');
@@ -167,6 +169,12 @@ describe('auth and roles', () => {
     const adminRes = await request(app)
       .post('/api/matches/demo/simulate')
       .set('Authorization', `Bearer ${adminLogin.body.token}`);
-    expect(adminRes.status).toBe(501);
+    expect(adminRes.status).toBe(200);
+    expect(adminRes.body).toMatchObject({
+      matchId: 'demo',
+      action: 'start',
+      running: true,
+    });
+    simulator.stopAll();
   });
 });
