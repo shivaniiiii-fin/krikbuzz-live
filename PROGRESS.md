@@ -1,54 +1,59 @@
 # Krikbuzz Live — Progress
 
-Last updated: Day 1 (21 December 2026)
+Last updated: Day 2 (22 December 2026)
 
 ## Done
-- Workspace scaffolded with npm workspaces (`server/` and `client/`), shared `tsconfig.base.json`, `.gitignore`, `.env.example`, and optional `render.yaml` (no secrets).
-- PostgreSQL plain SQL migrations created:
-  - `server/migrations/001_initial_schema.sql`: `users`, `matches`, `balls`, `predictions` (unique constraint on `user_id, match_id, loop, innings, over_num`), `chat_messages`, `moderation_cache`, `commentary_cache`, `innings_summaries`.
-  - `server/migrations/002_seed_demo_match.sql`: seeds the always-live `demo` match.
-- Migration runner (`server/src/migrate.ts` + `server/src/migrate-cli.ts`) checks out a dedicated `pool.connect()` client per migration transaction (`BEGIN`, SQL, `INSERT INTO schema_migrations`, `COMMIT`, `ROLLBACK` on error, `release()` in `finally`, `release(true)` if rollback fails).
-- Dependency security fixes applied: upgraded `zod` to `4.6.7` and `vitest` to `5.1.2` (`npm audit`: `found 0 vulnerabilities`). Tailwind CSS kept at `4.3.5`.
-- Public GitHub repository connected and pushed (`origin/main` synced; initial GitHub `README.md` commit `df64814` merged cleanly with all local commits preserved).
-- Local `.env` configured (ignored by Git) and connected to Supabase free Postgres via Session Pooler (port `5432`):
-  - Read-only connection test passed (`SELECT 1`).
-  - `npm run migrate` applied `001_initial_schema.sql` and `002_seed_demo_match.sql`.
-  - Second `npm run migrate` confirmed idempotency (`Migrations up to date (0 new migrations applied).`).
-  - Verified all 9 `public` tables exist (`balls`, `chat_messages`, `commentary_cache`, `innings_summaries`, `matches`, `moderation_cache`, `predictions`, `schema_migrations`, `users`).
-  - Verified seeded `demo` match is `live` (`overs_per_innings: 20`).
-  - Admin seeder safely skipped (`ADMIN_COUNT: 0` because admin env vars are blank).
-- Backend API implemented (Express 5 + TypeScript):
-  - `GET /api/health` → `{"status":"ok"}`
-  - `POST /api/auth/signup` → validates input with Zod, hashes password with bcrypt (`bcryptjs`), forces role `'fan'`, returns `201 {"token","user"}` (409 on duplicate email)
-  - `POST /api/auth/login` → rate-limited (429 with `Retry-After`), verifies bcrypt hash, returns `200 {"token","user"}` (401 on bad credentials)
-  - `GET /api/auth/me` → verifies Bearer JWT (401 if missing/invalid/expired)
-  - `GET /api/matches` → lists matches including seeded `demo`
-  - `POST /api/matches/:id/simulate` → guarded by auth (401) and `admin` role (403); returns `501` placeholder for Day 2
-  - Admin seeding helper (`server/src/seedAdmin.ts`) reads `ADMIN_EMAIL`, `ADMIN_PASSWORD`, `ADMIN_NAME` from env vars
-  - Single-service static hosting for `client/dist` with SPA fallback
-- Frontend shell implemented (React 19 + Vite 6 + Tailwind v4, mobile-first):
-  - API health pill (`aria-live="polite"`)
-  - Matches list with loading, empty, and error states
-  - Signup / Login / Sign out form with persisted Bearer token and role display
+### Day 1
+- Workspace scaffolded with npm workspaces (`server/` and `client/`), shared `tsconfig.base.json`, `.gitignore`, `.env.example`, and `render.yaml` (`npm ci --include=dev && npm run build`).
+- PostgreSQL plain SQL migrations (`001_initial_schema.sql`, `002_seed_demo_match.sql`) and transaction-safe migration runner (`pool.connect()`, `BEGIN`/`COMMIT`/`ROLLBACK`, `finally` release).
+- Dependency security fixes (`zod` `4.6.7`, `vitest` `5.1.2`, `npm audit`: `found 0 vulnerabilities`). Tailwind CSS `4.3.5`.
+- Public GitHub repo connected and pushed (`origin/main`).
+- Supabase free Postgres connected via Session Pooler (port `5432`) and migrations applied (all 9 tables + live `demo` match).
+- Render frontend build fix (`client/src/vite-env.d.ts`, `"types": ["vite/client"]` in `client/tsconfig.json`, `--include=dev` in `render.yaml`).
+- Deployed Day 1 skeleton to Render; frontend, health API, signup, login, and logout manually verified.
+
+### Day 2
+- Pure cricket scoring engine (`server/src/match/scoring.ts` + `server/src/match/types.ts`):
+  - Computes total runs, wickets (capped at 10), legal balls, overs (`X.Y`), run rate, extras breakdown, boundaries, innings transitions, targets, and cumulative per-ball `score`.
+  - Wides and no-balls add extras and do not count as legal balls; byes/leg-byes count as legal balls and add to team score.
+- Seeded deterministic scripted T20 demo match (`server/src/match/scriptedMatch.ts`):
+  - Two complete 3-over innings (18 legal balls / 21 deliveries each, 42 total per loop ≈ 105s at 2.5s/ball).
+  - Includes dots, singles/twos, 4s, 6s, wides, no-balls, byes, and wickets (bowled, caught, lbw).
+- Persistent match simulator (`server/src/match/simulator.ts`):
+  - Runs every `2500ms` (configurable via `SIM_TICK_MS`), auto-starts for `demo` on server boot (configurable via `AUTO_START_DEMO`).
+  - Uses `FOR UPDATE` row lock in a single transaction, resumes `loop` and `delivery_index` from DB after restarts, and relies on Postgres `BIGSERIAL` so `seq` increases continuously forever.
+  - Saves ball and updates `matches` BEFORE broadcasting to WebSocket clients.
+  - Retention policy: keeps the most recent 10 loops (`DELETE FROM balls WHERE match_id = $1 AND loop < $2`), deleting older loops safely inside the transaction to stay inside free DB storage.
+  - Prevents duplicate timers (`start` is idempotent) and overlapping ticks (`inFlight` guard).
+- Shared DB repository (`server/src/match/ballsRepo.ts`) computes exact cumulative scores even when `since > 0`.
+- Balls API & admin simulate endpoint (`server/src/routes/matches.ts`):
+  - `GET /api/matches/:id/balls?since=<seq>` returns `{ balls, scoreboard }` ordered ascending with strict validation (`400` invalid `since`, `404` unknown match).
+  - `POST /api/matches/:id/simulate` (admin only: `401` no token, `403` fan, `404` unknown match) supports `{ action: 'start' | 'stop' | 'step' | 'status' }`.
+- WebSocket hub (`server/src/ws/hub.ts`):
+  - Attached at `/ws?matchId=<id>&since=<seq>` (no login required to watch; `1008` on invalid query/unknown match).
+  - Race-free reconnect: subscribes and buffers live balls BEFORE replaying DB rows after `since`, then synchronously sorts, flushes deduped by `seq`, and switches to live mode.
+  - Heartbeat ping/pong terminates dead clients; slow clients exceeding 1 MB buffered output are dropped safely.
+- Mobile-first live UI (`client/src/components/LiveMatch.tsx`, `client/src/api.ts`, `client/src/App.tsx`):
+  - Fetches historical balls & server-computed scoreboard first, then connects WebSocket from `lastSeq`.
+  - Displays team names, current innings, score/wickets/overs, target in innings 2, live/reconnecting status pill (`aria-live`), and recent ball-by-ball feed with event badges.
+  - Reconnects with exponential backoff (`1s` → `15s` max) passing `lastSeq`.
+  - Kept Day 1 health pill and Account auth panel intact; no Day 3/4 features added.
 - Verified checks:
   - `npm run typecheck`: passed (`server` and `client`)
-  - `npm run build`: passed (`client/dist` built in 2.72s, `server/dist` compiled cleanly)
-  - `npm test`: passed (`vitest v5.1.2`, 3 test files, 15/15 tests: `migrate.test.ts` 4, `health.test.ts` 4, `auth.test.ts` 7)
-  - `npm audit`: `found 0 vulnerabilities`
+  - `npm run build`: passed (`client/dist` built in 3.35s, `server/dist` compiled cleanly)
+  - `npm test`: passed (`vitest v5.1.2`, 5 test files, **25/25 tests**: `scoring.test.ts` 6, `migrate.test.ts` 4, `health.test.ts` 4, `auth.test.ts` 7, `simulator-api-ws.test.ts` 4)
 
-## Not Done Yet (requires manual account setup)
-- Deploying the skeleton to Render free web service (with `DATABASE_URL`, `JWT_SECRET`, `ADMIN_EMAIL`, `ADMIN_PASSWORD`, `ADMIN_NAME` env vars) and verifying live URL.
-- Setting up an external keep-awake monitor calling `GET /api/health` every 10 minutes.
-- Testing signup/login against the live Render link (backed by Supabase Postgres) on phone.
+## Not Done Yet (requires deploy check / manual verification)
+- Confirming Day 2 auto-deploy on Render succeeds and verifying the live scoreboard/feed + reconnect behavior on a phone.
+- External keep-awake monitor verification if not already configured (calling `GET /api/health` every 10 minutes).
 
-## Next (Day 2)
-- Verify Render deployment and keep-awake monitor if not completed before starting Day 2.
-- Build T20 ball simulator (2.5s loop, wides/no-balls/byes/wickets, `seq` resume, retain last 10 loops).
-- Pure scoring engine with unit tests.
-- `GET /api/matches/:id/balls?since=<seq>` and WebSocket `/ws?matchId=<id>&since=<seq>` with replay buffering + reconnect race test + heartbeat.
-- Wire live scoreboard and ball feed UI.
+## Next (Day 3)
+- Predictions (next over only, server-side locking on first delivery, unique constraint per user/match/loop/innings/over, idempotent scoring: 10 exact / 3 adjacent / 0 otherwise).
+- Live leaderboard over HTTP and WebSocket.
+- Realtime chat per match (5 messages / 10s rate limit with `429` retry time).
+- Moderation before saving (English/Hinglish word list + LLM fallback with caching, `422` on abuse).
 
 ## Problems / Notes
-- No local PostgreSQL or Docker is installed on this machine, so automated tests run against `@electric-sql/pglite` (real compiled Postgres WASM) when `TEST_DATABASE_URL` is not set.
-- `npm test` (Supertest) needs localhost socket access and must be run outside restricted sandboxes.
-- `npm audit` vulnerabilities from the initial install (4 advisories in `zod` and `vitest`/`tinypool`/`@vitest/mocker`) were resolved by upgrading `zod` to `4.6.7` and `vitest` to `5.1.2`.
+- No local PostgreSQL or Docker is installed, so automated tests run against `@electric-sql/pglite` (real Postgres WASM) when `TEST_DATABASE_URL` is unset.
+- `npm test` (Supertest + `ws`) needs localhost socket access and must be run outside restricted sandboxes.
+- Ball retention policy keeps the most recent 10 loops (`DEFAULT_RETAINED_LOOPS = 10`) in Postgres; older rows are deleted as new loops begin.
