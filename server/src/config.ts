@@ -18,6 +18,8 @@ export interface AppConfig {
   adminName: string;
   loginRateLimitMax: number;
   loginRateLimitWindowMs: number;
+  autoStartDemo: boolean;
+  simTickMs: number;
 }
 
 function parsePositiveInt(value: string | undefined, fallback: number): number {
@@ -46,5 +48,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     adminName: (env.ADMIN_NAME ?? 'Admin').trim() || 'Admin',
     loginRateLimitMax: parsePositiveInt(env.LOGIN_RATE_LIMIT_MAX, 10),
     loginRateLimitWindowMs: parsePositiveInt(env.LOGIN_RATE_LIMIT_WINDOW_MS, 15 * 60 * 1000),
+    autoStartDemo: env.AUTO_START_DEMO !== 'false',
+    simTickMs: parsePositiveInt(env.SIM_TICK_MS, 2500),
   };
 }
