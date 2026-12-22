@@ -10,6 +10,7 @@ import {
   type MatchSummary,
   type User,
 } from './api';
+import { LiveMatch } from './components/LiveMatch';
 
 type HealthState =
   | { status: 'loading' }
@@ -153,50 +154,51 @@ export function App() {
       </header>
 
       <main className="mx-auto flex max-w-2xl flex-col gap-5 px-4 py-6">
-        <section
-          aria-labelledby="matches-heading"
-          className="rounded-xl border border-slate-800 bg-slate-900 p-4"
-        >
-          <h2 id="matches-heading" className="text-sm font-semibold uppercase tracking-wide text-slate-300">
-            Matches
-          </h2>
-
-          {matchesState.status === 'loading' && (
+        {matchesState.status === 'loading' && (
+          <section
+            aria-labelledby="matches-heading"
+            className="rounded-xl border border-slate-800 bg-slate-900 p-4"
+          >
+            <h2 id="matches-heading" className="text-sm font-semibold uppercase tracking-wide text-slate-300">
+              Live Match
+            </h2>
             <p className="mt-3 text-sm text-slate-400">Loading matches...</p>
-          )}
+          </section>
+        )}
 
-          {matchesState.status === 'error' && (
+        {matchesState.status === 'error' && (
+          <section
+            aria-labelledby="matches-heading"
+            className="rounded-xl border border-slate-800 bg-slate-900 p-4"
+          >
+            <h2 id="matches-heading" className="text-sm font-semibold uppercase tracking-wide text-slate-300">
+              Live Match
+            </h2>
             <p role="alert" className="mt-3 text-sm text-rose-300">
               {matchesState.message}
             </p>
-          )}
+          </section>
+        )}
 
-          {matchesState.status === 'loaded' && matchesState.matches.length === 0 && (
+        {matchesState.status === 'loaded' && matchesState.matches.length === 0 && (
+          <section
+            aria-labelledby="matches-heading"
+            className="rounded-xl border border-slate-800 bg-slate-900 p-4"
+          >
+            <h2 id="matches-heading" className="text-sm font-semibold uppercase tracking-wide text-slate-300">
+              Live Match
+            </h2>
             <p className="mt-3 text-sm text-slate-400">No matches available yet.</p>
-          )}
+          </section>
+        )}
 
-          {matchesState.status === 'loaded' && matchesState.matches.length > 0 && (
-            <ul className="mt-3 space-y-2.5">
-              {matchesState.matches.map((match) => (
-                <li
-                  key={match.id}
-                  className="rounded-lg border border-slate-800 bg-slate-950/70 p-3"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-medium text-slate-100">{match.title}</span>
-                    <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-xs font-medium uppercase text-emerald-300">
-                      {match.status}
-                    </span>
-                  </div>
-                  <p className="mt-1 text-xs text-slate-400">
-                    {match.team_a} vs {match.team_b} &middot; {match.overs_per_innings} overs &middot;
-                    ID: <code className="text-slate-300">{match.id}</code>
-                  </p>
-                </li>
-              ))}
-            </ul>
-          )}
-        </section>
+        {matchesState.status === 'loaded' && matchesState.matches.length > 0 && (
+          <LiveMatch
+            match={
+              matchesState.matches.find((m) => m.id === 'demo') ?? matchesState.matches[0]
+            }
+          />
+        )}
 
         <section
           aria-labelledby="account-heading"

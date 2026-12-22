@@ -23,6 +23,79 @@ export interface AuthResponse {
   user: User;
 }
 
+export type ExtraType = 'wide' | 'noball' | 'bye' | 'legbye';
+
+export interface ScoreSnapshot {
+  runs: number;
+  wickets: number;
+  legalBalls: number;
+  overs: string;
+}
+
+export interface BallDTO {
+  type: 'ball';
+  seq: number;
+  matchId: string;
+  loop: number;
+  innings: 1 | 2;
+  over: number;
+  ballInOver: number;
+  deliveryIndex: number;
+  isLegal: boolean;
+  runsOffBat: number;
+  extras: number;
+  extraType: ExtraType | null;
+  totalRuns: number;
+  isWicket: boolean;
+  wicketType: string | null;
+  dismissedBatter: string | null;
+  batter: string;
+  bowler: string;
+  nonStriker: string | null;
+  commentary: string;
+  commentarySource: 'template' | 'llm' | 'cache';
+  createdAt: string;
+  score: ScoreSnapshot;
+}
+
+export interface InningsScore {
+  innings: 1 | 2;
+  runs: number;
+  wickets: number;
+  legalBalls: number;
+  overs: string;
+  runRate: number;
+  extras: number;
+  wides: number;
+  noBalls: number;
+  byes: number;
+  legByes: number;
+  fours: number;
+  sixes: number;
+}
+
+export interface MatchScoreboard {
+  matchId: string;
+  teamA: string;
+  teamB: string;
+  loop: number;
+  currentInnings: 1 | 2;
+  battingTeam: string;
+  bowlingTeam: string;
+  innings1: InningsScore;
+  innings2: InningsScore | null;
+  target: number | null;
+  requiredRuns: number | null;
+  lastSeq: number;
+  currentOver: number;
+  isComplete: boolean;
+}
+
+export interface BallsResponse {
+  balls: BallDTO[];
+  scoreboard: MatchScoreboard;
+}
+
 const TOKEN_STORAGE_KEY = 'krikbuzz_auth_token';
 
 export function getStoredToken(): string | null {
@@ -72,6 +145,10 @@ export function fetchHealth(): Promise<{ status: string }> {
 
 export function fetchMatches(): Promise<{ matches: MatchSummary[] }> {
   return apiRequest('/api/matches');
+}
+
+export function fetchBalls(matchId: string, since = 0): Promise<BallsResponse> {
+  return apiRequest(`/api/matches/${encodeURIComponent(matchId)}/balls?since=${since}`);
 }
 
 export function fetchMe(): Promise<{ user: User }> {
