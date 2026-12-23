@@ -1,6 +1,6 @@
 # Krikbuzz Live — Progress
 
-Last updated: Day 2 (22 December 2026)
+Last updated: Day 3 (23 December 2026)
 
 ## Done
 ### Day 1
@@ -13,47 +13,50 @@ Last updated: Day 2 (22 December 2026)
 - Deployed Day 1 skeleton to Render; frontend, health API, signup, login, and logout manually verified.
 
 ### Day 2
-- Pure cricket scoring engine (`server/src/match/scoring.ts` + `server/src/match/types.ts`):
-  - Computes total runs, wickets (capped at 10), legal balls, overs (`X.Y`), run rate, extras breakdown, boundaries, innings transitions, targets, and cumulative per-ball `score`.
-  - Wides and no-balls add extras and do not count as legal balls; byes/leg-byes count as legal balls and add to team score.
-- Seeded deterministic scripted T20 demo match (`server/src/match/scriptedMatch.ts`):
-  - Two complete 3-over innings (18 legal balls / 21 deliveries each, 42 total per loop ≈ 105s at 2.5s/ball).
-  - Includes dots, singles/twos, 4s, 6s, wides, no-balls, byes, and wickets (bowled, caught, lbw).
-- Persistent match simulator (`server/src/match/simulator.ts`):
-  - Runs every `2500ms` (configurable via `SIM_TICK_MS`), auto-starts for `demo` on server boot (configurable via `AUTO_START_DEMO`).
-  - Uses `FOR UPDATE` row lock in a single transaction, resumes `loop` and `delivery_index` from DB after restarts, and relies on Postgres `BIGSERIAL` so `seq` increases continuously forever.
-  - Saves ball and updates `matches` BEFORE broadcasting to WebSocket clients.
-  - Retention policy: keeps the most recent 10 loops (`DELETE FROM balls WHERE match_id = $1 AND loop < $2`), deleting older loops safely inside the transaction to stay inside free DB storage.
-  - Prevents duplicate timers (`start` is idempotent) and overlapping ticks (`inFlight` guard).
-- Shared DB repository (`server/src/match/ballsRepo.ts`) computes exact cumulative scores even when `since > 0`.
-- Balls API & admin simulate endpoint (`server/src/routes/matches.ts`):
-  - `GET /api/matches/:id/balls?since=<seq>` returns `{ balls, scoreboard }` ordered ascending with strict validation (`400` invalid `since`, `404` unknown match).
-  - `POST /api/matches/:id/simulate` (admin only: `401` no token, `403` fan, `404` unknown match) supports `{ action: 'start' | 'stop' | 'step' | 'status' }`.
-- WebSocket hub (`server/src/ws/hub.ts`):
-  - Attached at `/ws?matchId=<id>&since=<seq>` (no login required to watch; `1008` on invalid query/unknown match).
-  - Race-free reconnect: subscribes and buffers live balls BEFORE replaying DB rows after `since`, then synchronously sorts, flushes deduped by `seq`, and switches to live mode.
-  - Heartbeat ping/pong terminates dead clients; slow clients exceeding 1 MB buffered output are dropped safely.
-- Mobile-first live UI (`client/src/components/LiveMatch.tsx`, `client/src/api.ts`, `client/src/App.tsx`):
-  - Fetches historical balls & server-computed scoreboard first, then connects WebSocket from `lastSeq`.
-  - Displays team names, current innings, score/wickets/overs, target in innings 2, live/reconnecting status pill (`aria-live`), and recent ball-by-ball feed with event badges.
-  - Reconnects with exponential backoff (`1s` → `15s` max) passing `lastSeq`.
-  - Kept Day 1 health pill and Account auth panel intact; no Day 3/4 features added.
+- Pure cricket scoring engine (`server/src/match/scoring.ts` + `server/src/match/types.ts`).
+- Seeded deterministic two-innings scripted T20 demo match (`server/src/match/scriptedMatch.ts`, 3 overs / 21 deliveries per innings).
+- Persistent match simulator (`server/src/match/simulator.ts`, 2.5s tick, `FOR UPDATE` lock, `BIGSERIAL` `seq` resume, 10-loop retention, save-before-broadcast).
+- Balls API (`GET /api/matches/:id/balls?since=<seq>`) and admin `POST /api/matches/:id/simulate`.
+- WebSocket hub (`server/src/ws/hub.ts`, race-free subscribe → buffer → replay → flush, ping/pong heartbeat, slow-client drop).
+- Mobile-first live scoreboard & ball-by-ball feed UI (`client/src/components/LiveMatch.tsx`).
+- Deployed and live scoreboard verified.
+
+### Day 3
+- Non-destructive migration `server/migrations/003_chat_seq.sql`: adds `seq BIGSERIAL` + index `(match_id, seq)` to `chat_messages` for monotonic replay & deduplication on reconnect (auto-applied on server startup).
+- Predictions engine (`server/src/match/predictions.ts`):
+  - Pure helpers: `runsToBucket`, `scorePredictionBucket` (`10` exact, `3` adjacent, `0` opposite), `computeNextPredictionWindow` (handles over, innings 1 → 2, and loop rollover transitions), `isOverLockedByBall`.
+  - Server locks `matches` row (`FOR UPDATE`) when submitting predictions to eliminate locking races.
+  - DB unique constraint `(user_id, match_id, loop, innings, over_num)` returns `409 DUPLICATE_PREDICTION`; already-started overs return `409 OVER_LOCKED`.
+  - Idempotent scoring (`scoreCompletedOver`) counts ALL runs including extras and checks `AND scored_at IS NULL` so points are never awarded twice. Triggered automatically inside simulator transactions when an over finishes / advances.
+- Leaderboard (`server/src/match/predictions.ts` + `server/src/routes/social.ts`):
+  - `GET /api/matches/:id/leaderboard` (public) uses SQL `RANK() OVER (ORDER BY COALESCE(SUM(p.points), 0) DESC)` to handle ties cleanly (`1, 1, 3`).
+  - Broadcasts live `{ type: "leaderboard", matchId, leaderboard }` events over WebSocket after newly scored predictions commit.
+- Live chat & moderation (`server/src/chat/moderation.ts`, `server/src/chat/chatRepo.ts`, `server/src/routes/social.ts`):
+  - `GET /api/matches/:id/chat?since=<seq>&limit=<n>` (public) and `POST /api/matches/:id/chat` (auth required `401`).
+  - Per-user rate limit: max **5 messages per 10 seconds** (`429` + `Retry-After` + `retryAfterSeconds`).
+  - Moderation before saving: local English + Hinglish word list (with leetspeak/separator normalization), `moderation_cache` lookup, and optional LLM fallback hook with short timeout + graceful fallback when LLM is unavailable/unset. Rejected messages return **HTTP `422`** and are never saved or broadcast.
+  - Broadcasts accepted messages live as `{ type: "chat", seq, id, ... }` over WebSocket.
+- Frontend tabs (`client/src/components/LiveMatch.tsx`, `PredictionsPanel.tsx`, `LeaderboardPanel.tsx`, `ChatPanel.tsx`, `client/src/api.ts`):
+  - Mobile-first 4-tab layout (`Feed`, `Predict`, `Board`, `Chat`) below the live scoreboard, 360px friendly.
+  - Shows prediction status (`open`, `locked`, `scored`), total user points, live tie-aware rankings, real-time chat with catch-up replay on reconnect, and `422`/`429` inline feedback.
+  - Loading, empty, disconnected, and error states on every view. No Day 4 AI commentary/Ask features added.
 - Verified checks:
   - `npm run typecheck`: passed (`server` and `client`)
-  - `npm run build`: passed (`client/dist` built in 3.35s, `server/dist` compiled cleanly)
-  - `npm test`: passed (`vitest v5.1.2`, 5 test files, **25/25 tests**: `scoring.test.ts` 6, `migrate.test.ts` 4, `health.test.ts` 4, `auth.test.ts` 7, `simulator-api-ws.test.ts` 4)
+  - `npm run build`: passed (`client/dist` built in 2.98s, `server/dist` compiled cleanly)
+  - `npm test`: passed (`vitest v5.1.2`, 7 test files, **33/33 tests**: `scoring.test.ts` 6, `migrate.test.ts` 4, `health.test.ts` 4, `auth.test.ts` 7, `simulator-api-ws.test.ts` 4, `predictions-leaderboard.test.ts` 4, `chat-moderation.test.ts` 4)
 
-## Not Done Yet (requires deploy check / manual verification)
-- Confirming Day 2 auto-deploy on Render succeeds and verifying the live scoreboard/feed + reconnect behavior on a phone.
-- External keep-awake monitor verification if not already configured (calling `GET /api/health` every 10 minutes).
+## Not Done Yet
+- LLM moderation provider wiring (Gemini/Groq) lands in Day 4 alongside commentary and Ask the match (local English/Hinglish word list + caching + safe timeout fallback are already implemented and tested).
+- Manual phone verification of Day 3 predictions, leaderboard ties, chat rate limit, and `422` moderation on the live Render URL once auto-deploy finishes.
 
-## Next (Day 3)
-- Predictions (next over only, server-side locking on first delivery, unique constraint per user/match/loop/innings/over, idempotent scoring: 10 exact / 3 adjacent / 0 otherwise).
-- Live leaderboard over HTTP and WebSocket.
-- Realtime chat per match (5 messages / 10s rate limit with `429` retry time).
-- Moderation before saving (English/Hinglish word list + LLM fallback with caching, `422` on abuse).
+## Next (Day 4)
+- One LLM provider interface (Gemini first, Groq fallback, plain templates if both fail).
+- Plug LLM provider into Day 3's `LlmModerationProvider` hook.
+- Background batched AI commentary with `commentary_cache` and hallucination guardrails.
+- Ask the match (fixed DB query functions + numeric verification + rate limit + prompt-injection defense).
+- Cached innings summary with 3 highlights.
 
 ## Problems / Notes
+- Note for production resilience (optional hardening): `server/src/db.ts` does not yet attach `pool.on('error', ...)` for unexpected idle Supabase connection drops.
 - No local PostgreSQL or Docker is installed, so automated tests run against `@electric-sql/pglite` (real Postgres WASM) when `TEST_DATABASE_URL` is unset.
 - `npm test` (Supertest + `ws`) needs localhost socket access and must be run outside restricted sandboxes.
-- Ball retention policy keeps the most recent 10 loops (`DEFAULT_RETAINED_LOOPS = 10`) in Postgres; older rows are deleted as new loops begin.

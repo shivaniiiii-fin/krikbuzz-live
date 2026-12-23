@@ -99,3 +99,44 @@
    Because `seq` uses a PostgreSQL `BIGSERIAL` sequence. Deleting old rows removes data from the table without rolling back the sequence counter, so `seq` stays strictly monotonic across deletions, loops, and server restarts.
 5. **Why implement WebSocket ping/pong heartbeats and a `bufferedAmount` check?**
    TCP connections from phones can silently vanish (switching networks, sleep mode) without sending a close frame. Ping/pong finds and terminates dead connections, while checking `bufferedAmount` drops stalled slow clients before unsent messages build up in server memory.
+
+---
+
+## Day 3: Predictions, Leaderboard & Moderated Live Chat
+
+### What we built
+- Next-over predictions (`0-5`, `6-10`, `11+`) with server-side locking on the first delivery of that over, database uniqueness per `(user, match, loop, innings, over)`, and idempotent scoring (`10` exact, `3` adjacent, `0` miss, including all extras).
+- A tie-aware leaderboard powered by SQL `RANK()` that updates automatically over WebSocket whenever predictions are scored.
+- Match-specific real-time chat with public reading, authenticated posting, per-user rate limiting (`5` messages per `10s` → `429` + `Retry-After`), English/Hinglish word-list moderation (`422` on abuse), cached optional LLM moderation hook with timeout fallback, and non-destructive `seq` column (`003_chat_seq.sql`) for duplicate-free catch-up on reconnect.
+- Mobile-first tabbed UI (`Feed`, `Predict`, `Board`, `Chat`) reusing the single existing WebSocket connection.
+
+### How data flows
+- **Predictions & Leaderboard:**
+  1. Logged-in fan taps a run bucket → `POST /api/matches/:id/predictions { innings, over, bucket }`.
+  2. Server locks the `matches` row (`FOR UPDATE`), checks the latest bowled ball, rejects locked overs (`409 OVER_LOCKED`) or duplicates (`409 DUPLICATE_PREDICTION`), and saves under the active loop.
+  3. When the simulator bowls the 6th legal ball of an over (or advances over/innings/loop), `scoreCompletedOver` sums all runs including extras and updates predictions matching `AND scored_at IS NULL`.
+  4. After `COMMIT`, if any row was scored, the server broadcasts `{ type: "leaderboard", matchId, leaderboard }` to every WebSocket client watching that match.
+- **Chat & Moderation:**
+  1. Logged-in fan submits a message → `POST /api/matches/:id/chat { text }`.
+  2. `requireAuth` checks JWT (`401`); `chatLimiter` allows max 5 messages per 10s per `user.id` (`429` with `Retry-After`).
+  3. `moderateMessage` runs local English/Hinglish word-list checks first, then checks `moderation_cache`, then calls the optional LLM hook (with timeout fallback). If flagged → returns `422` without saving or broadcasting.
+  4. Clean messages are inserted into `chat_messages` (parameterized SQL) with a `BIGSERIAL` `seq` and broadcast over WebSocket as `{ type: "chat", ... }`. On reconnect, clients fetch `GET /api/matches/:id/chat?since=<lastChatSeq>` and deduplicate by `id`/`seq`.
+
+### Important files to read
+- [003_chat_seq.sql](file:///c:/Users/shiva/OneDrive/Desktop/Projects/krikbuzz-live/server/migrations/003_chat_seq.sql) — additive `seq` column and index on `chat_messages`.
+- [predictions.ts](file:///c:/Users/shiva/OneDrive/Desktop/Projects/krikbuzz-live/server/src/match/predictions.ts) — bucket scoring, next-over window, locking, idempotent scoring, and `RANK()` leaderboard.
+- [moderation.ts](file:///c:/Users/shiva/OneDrive/Desktop/Projects/krikbuzz-live/server/src/chat/moderation.ts) — English/Hinglish word list, normalization, `moderation_cache`, and LLM fallback timeout.
+- [social.ts](file:///c:/Users/shiva/OneDrive/Desktop/Projects/krikbuzz-live/server/src/routes/social.ts) — predictions, leaderboard, and chat REST endpoints.
+- [PredictionsPanel.tsx](file:///c:/Users/shiva/OneDrive/Desktop/Projects/krikbuzz-live/client/src/components/PredictionsPanel.tsx), [LeaderboardPanel.tsx](file:///c:/Users/shiva/OneDrive/Desktop/Projects/krikbuzz-live/client/src/components/LeaderboardPanel.tsx), [ChatPanel.tsx](file:///c:/Users/shiva/OneDrive/Desktop/Projects/krikbuzz-live/client/src/components/ChatPanel.tsx) — Day 3 UI panels.
+
+### 5 Interview Questions & Answers
+1. **How do you guarantee prediction scoring is idempotent (never awards points twice)?**
+   The `UPDATE predictions ... WHERE ... AND scored_at IS NULL` statement checks and sets `scored_at` atomically in PostgreSQL. Running it again updates 0 rows.
+2. **How do you stop a user from sneaking in a prediction right as an over's first ball is bowled?**
+   Both `POST /predictions` and `simulator.step()` lock the same `matches` row with `SELECT id FROM matches WHERE id = $1 FOR UPDATE` inside a transaction, forcing them to serialize cleanly.
+3. **Why enforce uniqueness in PostgreSQL instead of only checking with a `SELECT` in JS?**
+   Two concurrent requests can both pass a `SELECT` check before either inserts. A database `UNIQUE (user_id, match_id, loop, innings, over_num)` constraint atomically rejects the second insert with error `23505`.
+4. **Why use SQL `RANK()` instead of `ROW_NUMBER()` for the leaderboard?**
+   With `ROW_NUMBER()`, tied fans get different ranks (1 and 2). With `RANK()`, tied fans share rank 1 and the next fan gets rank 3 (`1, 1, 3`).
+5. **Why run local word-list moderation before calling an LLM, and return HTTP `422`?**
+   The local word list is instant, free, and keeps working if the LLM quota runs out or times out. HTTP `422 Unprocessable Entity` clearly separates valid-syntax content rejected by policy from malformed requests (`400`) or rate limits (`429`).
