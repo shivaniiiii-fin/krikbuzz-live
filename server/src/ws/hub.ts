@@ -1,8 +1,10 @@
 import type http from 'node:http';
 import type { Duplex } from 'node:stream';
 import { WebSocket, WebSocketServer } from 'ws';
+import type { ChatMessageDTO } from '../chat/chatRepo.js';
 import type { DbClient } from '../db.js';
 import { getBallsAfterSeq, getMatchById } from '../match/ballsRepo.js';
+import type { LeaderboardEntry } from '../match/predictions.js';
 import type { BallDTO } from '../match/types.js';
 
 export const DEFAULT_HEARTBEAT_INTERVAL_MS = 30_000;
@@ -105,6 +107,38 @@ export class MatchWsHub {
         client.lastSentSeq = ball.seq;
         client.ws.send(payload);
       }
+    }
+  }
+
+  broadcastChat(message: ChatMessageDTO): void {
+    this.broadcastEvent(message.matchId, message);
+  }
+
+  broadcastLeaderboard(matchId: string, leaderboard: LeaderboardEntry[]): void {
+    this.broadcastEvent(matchId, {
+      type: 'leaderboard',
+      matchId,
+      leaderboard,
+    });
+  }
+
+  private broadcastEvent(matchId: string, event: unknown): void {
+    const room = this.rooms.get(matchId);
+    if (!room || room.size === 0) return;
+
+    const payload = JSON.stringify(event);
+
+    for (const client of Array.from(room)) {
+      if (client.ws.readyState !== WebSocket.OPEN) {
+        this.removeClient(client);
+        continue;
+      }
+      if (client.ws.bufferedAmount > this.maxBufferedBytes) {
+        this.removeClient(client);
+        client.ws.terminate();
+        continue;
+      }
+      client.ws.send(payload);
     }
   }
 

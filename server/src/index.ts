@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { createApp } from './app.js';
 import { loadConfig } from './config.js';
 import { createPool } from './db.js';
+import { getLeaderboardForMatch } from './match/predictions.js';
 import { MatchSimulator } from './match/simulator.js';
 import { runMigrations } from './migrate.js';
 import { seedAdmin } from './seedAdmin.js';
@@ -37,9 +38,21 @@ async function start(): Promise<void> {
     onBall: (ball) => {
       wsHub.broadcastBall(ball);
     },
+    onOverScored: async (matchId) => {
+      const leaderboard = await getLeaderboardForMatch(pool, matchId);
+      wsHub.broadcastLeaderboard(matchId, leaderboard);
+    },
   });
 
-  const app = createApp({ config, db: pool, clientDistDir, simulator });
+  const app = createApp({
+    config,
+    db: pool,
+    clientDistDir,
+    simulator,
+    onChatMessage: (message) => {
+      wsHub.broadcastChat(message);
+    },
+  });
   const server = http.createServer(app);
   wsHub.attach(server);
 

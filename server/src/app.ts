@@ -3,23 +3,41 @@ import express from 'express';
 import helmet from 'helmet';
 import fs from 'node:fs';
 import path from 'node:path';
+import type { ChatMessageDTO } from './chat/chatRepo.js';
+import type { LlmModerationProvider } from './chat/moderation.js';
 import type { AppConfig } from './config.js';
-import type { DbClient } from './db.js';
+import type { DbPool } from './db.js';
 import type { MatchSimulator } from './match/simulator.js';
 import { errorHandler } from './middleware/errorHandler.js';
 import { createAuthRouter } from './routes/auth.js';
 import { createHealthRouter } from './routes/health.js';
 import { createMatchesRouter } from './routes/matches.js';
+import { createSocialRouter } from './routes/social.js';
 
 export interface CreateAppOptions {
   config: AppConfig;
-  db: DbClient;
+  db: DbPool;
   clientDistDir?: string;
   simulator?: MatchSimulator;
+  onChatMessage?: (message: ChatMessageDTO) => void;
+  llmModerationProvider?: LlmModerationProvider;
+  moderationTimeoutMs?: number;
+  chatRateLimitMax?: number;
+  chatRateLimitWindowMs?: number;
 }
 
 export function createApp(options: CreateAppOptions): express.Express {
-  const { config, db, clientDistDir, simulator } = options;
+  const {
+    config,
+    db,
+    clientDistDir,
+    simulator,
+    onChatMessage,
+    llmModerationProvider,
+    moderationTimeoutMs,
+    chatRateLimitMax,
+    chatRateLimitWindowMs,
+  } = options;
   const app = express();
 
   // Render runs behind a reverse proxy; trust one hop for req.ip rate limiting.
@@ -48,6 +66,18 @@ export function createApp(options: CreateAppOptions): express.Express {
       db,
       jwtSecret: config.jwtSecret,
       simulator,
+    }),
+  );
+  app.use(
+    '/api/matches',
+    createSocialRouter({
+      db,
+      jwtSecret: config.jwtSecret,
+      onChatMessage,
+      llmModerationProvider,
+      moderationTimeoutMs,
+      chatRateLimitMax,
+      chatRateLimitWindowMs,
     }),
   );
 

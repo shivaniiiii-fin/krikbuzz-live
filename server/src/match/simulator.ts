@@ -1,5 +1,6 @@
 import type { DbPool } from '../db.js';
 import { getMatchById } from './ballsRepo.js';
+import { scoreCompletedOver } from './predictions.js';
 import { formatOvers } from './scoring.js';
 import { SCRIPTED_DEMO_MATCH } from './scriptedMatch.js';
 import type { BallDTO, BallRecord, ScriptedDelivery } from './types.js';
@@ -13,11 +14,14 @@ export interface MatchSimulatorOptions {
   tickIntervalMs?: number;
   retainedLoops?: number;
   onBall?: (ball: BallDTO) => void;
+  onOverScored?: (matchId: string) => void | Promise<void>;
   onError?: (matchId: string, err: unknown) => void;
 }
 
 interface LatestBallRow {
   loop: number;
+  innings: number;
+  over_num: number;
   delivery_index: number;
 }
 
@@ -41,6 +45,7 @@ export class MatchSimulator {
   private readonly tickIntervalMs: number;
   private readonly retainedLoops: number;
   private readonly onBall?: (ball: BallDTO) => void;
+  private readonly onOverScored?: (matchId: string) => void | Promise<void>;
   private readonly onError: (matchId: string, err: unknown) => void;
 
   private readonly timers = new Map<string, NodeJS.Timeout>();
@@ -53,6 +58,7 @@ export class MatchSimulator {
     this.tickIntervalMs = options.tickIntervalMs ?? DEFAULT_TICK_INTERVAL_MS;
     this.retainedLoops = options.retainedLoops ?? DEFAULT_RETAINED_LOOPS;
     this.onBall = options.onBall;
+    this.onOverScored = options.onOverScored;
     this.onError =
       options.onError ??
       ((matchId, err) => {
@@ -146,6 +152,7 @@ export class MatchSimulator {
 
     this.inFlight.add(matchId);
     let savedBall: BallDTO | null = null;
+    let scoredAnyPrediction = false;
 
     try {
       const client = await this.db.connect();
@@ -164,7 +171,7 @@ export class MatchSimulator {
         }
 
         const latestRes = await client.query<LatestBallRow>(
-          `SELECT loop, delivery_index
+          `SELECT loop, innings, over_num, delivery_index
            FROM balls
            WHERE match_id = $1
            ORDER BY seq DESC
@@ -252,6 +259,43 @@ export class MatchSimulator {
           [matchId, loop, delivery.innings, currentOver],
         );
 
+        // Idempotent prediction scoring: score the over when its 6th legal ball finishes
+        // (and safely double-check the previous over whenever over/innings/loop advances).
+        if (latest) {
+          const prevLoop = Number(latest.loop);
+          const prevInnings: 1 | 2 = Number(latest.innings) === 2 ? 2 : 1;
+          const prevOver = Number(latest.over_num);
+          if (
+            prevLoop !== loop ||
+            prevInnings !== delivery.innings ||
+            prevOver !== delivery.over
+          ) {
+            const prevScore = await scoreCompletedOver(
+              client,
+              matchId,
+              prevLoop,
+              prevInnings,
+              prevOver,
+            );
+            if (prevScore.scoredCount > 0) {
+              scoredAnyPrediction = true;
+            }
+          }
+        }
+
+        if (delivery.isLegal && legalBalls > 0 && legalBalls % 6 === 0) {
+          const curScore = await scoreCompletedOver(
+            client,
+            matchId,
+            loop,
+            delivery.innings,
+            delivery.over,
+          );
+          if (curScore.scoredCount > 0) {
+            scoredAnyPrediction = true;
+          }
+        }
+
         // Retention policy: keep only the most recent `retainedLoops` loops (default 10).
         if (deliveryIndex === 0 && loop > this.retainedLoops) {
           const minKeepLoop = loop - this.retainedLoops + 1;
@@ -314,6 +358,12 @@ export class MatchSimulator {
       // Broadcast strictly AFTER commit succeeds.
       if (savedBall && this.onBall) {
         this.onBall(savedBall);
+      }
+
+      if (scoredAnyPrediction && this.onOverScored) {
+        Promise.resolve(this.onOverScored(matchId)).catch((err: unknown) => {
+          this.onError(matchId, err);
+        });
       }
 
       return savedBall;
