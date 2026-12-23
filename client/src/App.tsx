@@ -197,6 +197,7 @@ export function App() {
             match={
               matchesState.matches.find((m) => m.id === 'demo') ?? matchesState.matches[0]
             }
+            user={user}
           />
         )}
 

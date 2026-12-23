@@ -96,6 +96,76 @@ export interface BallsResponse {
   scoreboard: MatchScoreboard;
 }
 
+export type PredictionBucket = '0-5' | '6-10' | '11+';
+export type PredictionStatus = 'open' | 'locked' | 'scored';
+
+export interface PredictionWindow {
+  loop: number;
+  innings: 1 | 2;
+  over: number;
+  oversPerInnings: number;
+}
+
+export interface PredictionDTO {
+  id: string;
+  matchId: string;
+  loop: number;
+  innings: 1 | 2;
+  over: number;
+  bucket: PredictionBucket;
+  actualRuns: number | null;
+  points: number | null;
+  status: PredictionStatus;
+  scoredAt: string | null;
+  createdAt: string;
+}
+
+export interface PredictionsResponse {
+  matchId: string;
+  predictions: PredictionDTO[];
+  totalPoints: number;
+  nextOver: PredictionWindow;
+}
+
+export interface LeaderboardEntry {
+  rank: number;
+  userId: string;
+  name: string;
+  totalPoints: number;
+  scoredPredictions: number;
+  exactHits: number;
+}
+
+export interface LeaderboardResponse {
+  matchId: string;
+  leaderboard: LeaderboardEntry[];
+  nextOver: PredictionWindow;
+}
+
+export interface ChatMessageDTO {
+  type: 'chat';
+  seq: number;
+  id: string;
+  matchId: string;
+  userId: string;
+  userName: string;
+  text: string;
+  createdAt: string;
+}
+
+export class ApiError extends Error {
+  status: number;
+  retryAfterSeconds?: number;
+  code?: string;
+
+  constructor(message: string, status: number, extra?: { retryAfterSeconds?: number; code?: string }) {
+    super(message);
+    this.status = status;
+    this.retryAfterSeconds = extra?.retryAfterSeconds;
+    this.code = extra?.code;
+  }
+}
+
 const TOKEN_STORAGE_KEY = 'krikbuzz_auth_token';
 
 export function getStoredToken(): string | null {
@@ -130,10 +200,18 @@ async function apiRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
   }
 
   const response = await fetch(path, { ...init, headers });
-  const data = (await response.json().catch(() => ({}))) as { error?: string };
+  const data = (await response.json().catch(() => ({}))) as {
+    error?: string;
+    retryAfterSeconds?: number;
+    code?: string;
+  };
 
   if (!response.ok) {
-    throw new Error(data.error || `Request failed with status ${response.status}`);
+    throw new ApiError(
+      data.error || `Request failed with status ${response.status}`,
+      response.status,
+      { retryAfterSeconds: data.retryAfterSeconds, code: data.code },
+    );
   }
 
   return data as T;
@@ -149,6 +227,44 @@ export function fetchMatches(): Promise<{ matches: MatchSummary[] }> {
 
 export function fetchBalls(matchId: string, since = 0): Promise<BallsResponse> {
   return apiRequest(`/api/matches/${encodeURIComponent(matchId)}/balls?since=${since}`);
+}
+
+export function fetchPredictions(matchId: string): Promise<PredictionsResponse> {
+  return apiRequest(`/api/matches/${encodeURIComponent(matchId)}/predictions`);
+}
+
+export function submitPrediction(
+  matchId: string,
+  payload: { innings: 1 | 2; over: number; bucket: PredictionBucket },
+): Promise<{ prediction: PredictionDTO; nextOver: PredictionWindow }> {
+  return apiRequest(`/api/matches/${encodeURIComponent(matchId)}/predictions`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function fetchLeaderboard(matchId: string): Promise<LeaderboardResponse> {
+  return apiRequest(`/api/matches/${encodeURIComponent(matchId)}/leaderboard`);
+}
+
+export function fetchChatMessages(
+  matchId: string,
+  since = 0,
+  limit = 50,
+): Promise<{ messages: ChatMessageDTO[] }> {
+  return apiRequest(
+    `/api/matches/${encodeURIComponent(matchId)}/chat?since=${since}&limit=${limit}`,
+  );
+}
+
+export function postChatMessage(
+  matchId: string,
+  text: string,
+): Promise<{ message: ChatMessageDTO }> {
+  return apiRequest(`/api/matches/${encodeURIComponent(matchId)}/chat`, {
+    method: 'POST',
+    body: JSON.stringify({ text }),
+  });
 }
 
 export function fetchMe(): Promise<{ user: User }> {

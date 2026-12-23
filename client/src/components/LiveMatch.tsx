@@ -1,7 +1,21 @@
-import { useEffect, useRef, useState } from 'react';
-import { fetchBalls, type BallDTO, type MatchSummary } from '../api';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  fetchBalls,
+  fetchChatMessages,
+  fetchLeaderboard,
+  type BallDTO,
+  type ChatMessageDTO,
+  type LeaderboardEntry,
+  type MatchSummary,
+  type PredictionWindow,
+  type User,
+} from '../api';
+import { ChatPanel } from './ChatPanel';
+import { LeaderboardPanel } from './LeaderboardPanel';
+import { PredictionsPanel } from './PredictionsPanel';
 
 type ConnectionState = 'connecting' | 'live' | 'reconnecting' | 'error';
+type ActiveTab = 'feed' | 'predict' | 'board' | 'chat';
 
 interface LiveScoreView {
   loop: number;
@@ -19,9 +33,11 @@ interface LiveScoreView {
 
 interface LiveMatchProps {
   match: MatchSummary;
+  user: User | null;
 }
 
 const MAX_FEED_BALLS = 24;
+const MAX_CHAT_MESSAGES = 80;
 const MAX_RECONNECT_DELAY_MS = 15_000;
 
 function buildWsUrl(matchId: string, since: number): string {
@@ -87,7 +103,8 @@ function deriveScoreViewFromBall(
   };
 }
 
-export function LiveMatch({ match }: LiveMatchProps) {
+export function LiveMatch({ match, user }: LiveMatchProps) {
+  const [activeTab, setActiveTab] = useState<ActiveTab>('feed');
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [connectionState, setConnectionState] = useState<ConnectionState>('connecting');
@@ -95,20 +112,52 @@ export function LiveMatch({ match }: LiveMatchProps) {
   const [balls, setBalls] = useState<BallDTO[]>([]);
   const [scoreView, setScoreView] = useState<LiveScoreView | null>(null);
 
+  const [leaderboard, setLeaderboard] = useState<LeaderboardEntry[]>([]);
+  const [leaderboardLoading, setLeaderboardLoading] = useState(true);
+  const [leaderboardError, setLeaderboardError] = useState<string | null>(null);
+  const [nextOver, setNextOver] = useState<PredictionWindow | null>(null);
+  const [predictionsRefreshSignal, setPredictionsRefreshSignal] = useState(0);
+
+  const [chatMessages, setChatMessages] = useState<ChatMessageDTO[]>([]);
+  const [chatLoading, setChatLoading] = useState(true);
+  const [chatError, setChatError] = useState<string | null>(null);
+
   const lastSeqRef = useRef<number>(0);
+  const lastChatSeqRef = useRef<number>(0);
+  const lastBallOverKeyRef = useRef<string>('');
   const reconnectTimerRef = useRef<number | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
   const cancelledRef = useRef(false);
 
+  const appendChatMessage = useCallback((message: ChatMessageDTO) => {
+    if (message.seq > lastChatSeqRef.current) {
+      lastChatSeqRef.current = message.seq;
+    }
+    setChatMessages((prev) => {
+      if (prev.some((existing) => existing.id === message.id || existing.seq === message.seq)) {
+        return prev;
+      }
+      return [...prev, message].sort((a, b) => a.seq - b.seq).slice(-MAX_CHAT_MESSAGES);
+    });
+  }, []);
+
   useEffect(() => {
     cancelledRef.current = false;
     lastSeqRef.current = 0;
+    lastChatSeqRef.current = 0;
+    lastBallOverKeyRef.current = '';
     setLoading(true);
     setLoadError(null);
     setBalls([]);
     setScoreView(null);
     setConnectionState('connecting');
     setReconnectAttempt(0);
+    setLeaderboard([]);
+    setLeaderboardLoading(true);
+    setLeaderboardError(null);
+    setChatMessages([]);
+    setChatLoading(true);
+    setChatError(null);
 
     function applyIncomingBall(ball: BallDTO) {
       if (ball.seq <= lastSeqRef.current) return;
@@ -122,6 +171,22 @@ export function LiveMatch({ match }: LiveMatchProps) {
       });
 
       setScoreView((prev) => deriveScoreViewFromBall(prev, ball, match));
+
+      const overKey = `${ball.loop}:${ball.innings}:${ball.over}`;
+      if (overKey !== lastBallOverKeyRef.current) {
+        lastBallOverKeyRef.current = overKey;
+        setPredictionsRefreshSignal((n) => n + 1);
+        // Refresh nextOver window from leaderboard endpoint when over/innings/loop changes.
+        fetchLeaderboard(match.id)
+          .then((lb) => {
+            if (cancelledRef.current) return;
+            setLeaderboard(lb.leaderboard);
+            setNextOver(lb.nextOver);
+          })
+          .catch(() => {
+            // Keep existing state silently on transient refresh failure.
+          });
+      }
     }
 
     function connectWebSocket(attempt: number) {
@@ -138,14 +203,45 @@ export function LiveMatch({ match }: LiveMatchProps) {
         }
         setConnectionState('live');
         setReconnectAttempt(0);
+
+        // On reconnect, catch up missed chat messages and leaderboard state without duplicates.
+        if (attempt > 0) {
+          fetchChatMessages(match.id, lastChatSeqRef.current, 100)
+            .then((chatRes) => {
+              if (cancelledRef.current) return;
+              for (const msg of chatRes.messages) {
+                appendChatMessage(msg);
+              }
+            })
+            .catch(() => {});
+
+          fetchLeaderboard(match.id)
+            .then((lb) => {
+              if (cancelledRef.current) return;
+              setLeaderboard(lb.leaderboard);
+              setNextOver(lb.nextOver);
+              setPredictionsRefreshSignal((n) => n + 1);
+            })
+            .catch(() => {});
+        }
       };
 
       ws.onmessage = (event) => {
         if (cancelledRef.current) return;
         try {
-          const payload = JSON.parse(String(event.data)) as { type?: string } & Partial<BallDTO>;
+          const payload = JSON.parse(String(event.data)) as {
+            type?: string;
+            leaderboard?: LeaderboardEntry[];
+          } & Partial<BallDTO> &
+            Partial<ChatMessageDTO>;
+
           if (payload.type === 'ball' && typeof payload.seq === 'number') {
             applyIncomingBall(payload as BallDTO);
+          } else if (payload.type === 'chat' && typeof payload.id === 'string') {
+            appendChatMessage(payload as ChatMessageDTO);
+          } else if (payload.type === 'leaderboard' && Array.isArray(payload.leaderboard)) {
+            setLeaderboard(payload.leaderboard);
+            setPredictionsRefreshSignal((n) => n + 1);
           }
         } catch {
           // Ignore malformed messages safely.
@@ -168,6 +264,36 @@ export function LiveMatch({ match }: LiveMatchProps) {
       };
     }
 
+    // Load leaderboard & chat history in parallel with historical balls.
+    fetchLeaderboard(match.id)
+      .then((lb) => {
+        if (cancelledRef.current) return;
+        setLeaderboard(lb.leaderboard);
+        setNextOver(lb.nextOver);
+      })
+      .catch((err: unknown) => {
+        if (cancelledRef.current) return;
+        setLeaderboardError(err instanceof Error ? err.message : 'Unable to load leaderboard.');
+      })
+      .finally(() => {
+        if (!cancelledRef.current) setLeaderboardLoading(false);
+      });
+
+    fetchChatMessages(match.id, 0, 50)
+      .then((chatRes) => {
+        if (cancelledRef.current) return;
+        for (const msg of chatRes.messages) {
+          appendChatMessage(msg);
+        }
+      })
+      .catch((err: unknown) => {
+        if (cancelledRef.current) return;
+        setChatError(err instanceof Error ? err.message : 'Unable to load chat.');
+      })
+      .finally(() => {
+        if (!cancelledRef.current) setChatLoading(false);
+      });
+
     // 1. Fetch historical balls first (server-computed scoreboard included).
     fetchBalls(match.id, 0)
       .then((data) => {
@@ -176,6 +302,9 @@ export function LiveMatch({ match }: LiveMatchProps) {
         const sortedAsc = [...data.balls].sort((a, b) => a.seq - b.seq);
         const newest = sortedAsc[sortedAsc.length - 1];
         lastSeqRef.current = newest ? newest.seq : 0;
+        if (newest) {
+          lastBallOverKeyRef.current = `${newest.loop}:${newest.innings}:${newest.over}`;
+        }
 
         setBalls([...sortedAsc].reverse().slice(0, MAX_FEED_BALLS));
 
@@ -218,7 +347,7 @@ export function LiveMatch({ match }: LiveMatchProps) {
         wsRef.current = null;
       }
     };
-  }, [match]);
+  }, [match, appendChatMessage]);
 
   const statusLabel =
     connectionState === 'live'
@@ -309,44 +438,107 @@ export function LiveMatch({ match }: LiveMatchProps) {
             </div>
           </div>
 
-          <div className="mt-4">
-            <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-400">
-              Ball-by-ball feed
-            </h3>
+          <div
+            role="tablist"
+            aria-label="Match sections"
+            className="mt-4 grid grid-cols-4 gap-1 rounded-lg bg-slate-950/80 p-1"
+          >
+            {(
+              [
+                { id: 'feed', label: 'Feed' },
+                { id: 'predict', label: 'Predict' },
+                { id: 'board', label: 'Board' },
+                { id: 'chat', label: 'Chat' },
+              ] as const
+            ).map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={activeTab === tab.id}
+                onClick={() => setActiveTab(tab.id)}
+                className={`rounded-md px-2 py-1.5 text-xs font-semibold transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-400 ${
+                  activeTab === tab.id
+                    ? 'bg-emerald-500 text-slate-950'
+                    : 'text-slate-300 hover:bg-slate-800'
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
 
-            {balls.length === 0 ? (
-              <p className="mt-2 text-sm text-slate-400">
-                Waiting for the first delivery...
-              </p>
-            ) : (
-              <ul className="mt-2 space-y-2">
-                {balls.map((ball) => {
-                  const badge = getBallBadge(ball);
-                  const overLabel = `${ball.over}.${ball.ballInOver}`;
-                  return (
-                    <li
-                      key={ball.seq}
-                      className="flex items-start gap-3 rounded-lg border border-slate-800/80 bg-slate-950/60 p-3"
-                    >
-                      <span
-                        className={`mt-0.5 inline-flex h-8 w-10 shrink-0 items-center justify-center rounded-md text-xs font-bold ${badge.className}`}
-                      >
-                        {badge.label}
-                      </span>
-                      <div className="min-w-0 flex-1">
-                        <div className="flex flex-wrap items-center justify-between gap-1 text-xs text-slate-400">
-                          <span className="font-medium text-slate-300">
-                            Inn {ball.innings} &middot; {overLabel} &middot; {ball.bowler} to{' '}
-                            {ball.batter}
+          <div className="mt-4">
+            {activeTab === 'feed' && (
+              <>
+                <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-400">
+                  Ball-by-ball feed
+                </h3>
+
+                {balls.length === 0 ? (
+                  <p className="mt-2 text-sm text-slate-400">
+                    Waiting for the first delivery...
+                  </p>
+                ) : (
+                  <ul className="mt-2 space-y-2">
+                    {balls.map((ball) => {
+                      const badge = getBallBadge(ball);
+                      const overLabel = `${ball.over}.${ball.ballInOver}`;
+                      return (
+                        <li
+                          key={ball.seq}
+                          className="flex items-start gap-3 rounded-lg border border-slate-800/80 bg-slate-950/60 p-3"
+                        >
+                          <span
+                            className={`mt-0.5 inline-flex h-8 w-10 shrink-0 items-center justify-center rounded-md text-xs font-bold ${badge.className}`}
+                          >
+                            {badge.label}
                           </span>
-                          <span className="tabular-nums text-slate-500">#{ball.seq}</span>
-                        </div>
-                        <p className="mt-1 text-sm text-slate-200">{ball.commentary}</p>
-                      </div>
-                    </li>
-                  );
-                })}
-              </ul>
+                          <div className="min-w-0 flex-1">
+                            <div className="flex flex-wrap items-center justify-between gap-1 text-xs text-slate-400">
+                              <span className="font-medium text-slate-300">
+                                Inn {ball.innings} &middot; {overLabel} &middot; {ball.bowler} to{' '}
+                                {ball.batter}
+                              </span>
+                              <span className="tabular-nums text-slate-500">#{ball.seq}</span>
+                            </div>
+                            <p className="mt-1 text-sm text-slate-200">{ball.commentary}</p>
+                          </div>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
+              </>
+            )}
+
+            {activeTab === 'predict' && (
+              <PredictionsPanel
+                matchId={match.id}
+                user={user}
+                fallbackNextOver={nextOver}
+                refreshSignal={predictionsRefreshSignal}
+              />
+            )}
+
+            {activeTab === 'board' && (
+              <LeaderboardPanel
+                entries={leaderboard}
+                loading={leaderboardLoading}
+                error={leaderboardError}
+                currentUser={user}
+              />
+            )}
+
+            {activeTab === 'chat' && (
+              <ChatPanel
+                matchId={match.id}
+                user={user}
+                messages={chatMessages}
+                loading={chatLoading}
+                error={chatError}
+                onMessageSent={appendChatMessage}
+              />
             )}
           </div>
         </>
