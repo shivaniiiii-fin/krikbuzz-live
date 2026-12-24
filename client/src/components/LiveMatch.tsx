@@ -3,19 +3,22 @@ import {
   fetchBalls,
   fetchChatMessages,
   fetchLeaderboard,
+  fetchSummaries,
   type BallDTO,
   type ChatMessageDTO,
+  type InningsSummaryDTO,
   type LeaderboardEntry,
   type MatchSummary,
   type PredictionWindow,
   type User,
 } from '../api';
+import { AskPanel } from './AskPanel';
 import { ChatPanel } from './ChatPanel';
 import { LeaderboardPanel } from './LeaderboardPanel';
 import { PredictionsPanel } from './PredictionsPanel';
 
 type ConnectionState = 'connecting' | 'live' | 'reconnecting' | 'error';
-type ActiveTab = 'feed' | 'predict' | 'board' | 'chat';
+type ActiveTab = 'feed' | 'predict' | 'board' | 'chat' | 'ask';
 
 interface LiveScoreView {
   loop: number;
@@ -121,6 +124,7 @@ export function LiveMatch({ match, user }: LiveMatchProps) {
   const [chatMessages, setChatMessages] = useState<ChatMessageDTO[]>([]);
   const [chatLoading, setChatLoading] = useState(true);
   const [chatError, setChatError] = useState<string | null>(null);
+  const [summaries, setSummaries] = useState<InningsSummaryDTO[]>([]);
 
   const lastSeqRef = useRef<number>(0);
   const lastChatSeqRef = useRef<number>(0);
@@ -158,6 +162,7 @@ export function LiveMatch({ match, user }: LiveMatchProps) {
     setChatMessages([]);
     setChatLoading(true);
     setChatError(null);
+    setSummaries([]);
 
     function applyIncomingBall(ball: BallDTO) {
       if (ball.seq <= lastSeqRef.current) return;
@@ -232,11 +237,39 @@ export function LiveMatch({ match, user }: LiveMatchProps) {
           const payload = JSON.parse(String(event.data)) as {
             type?: string;
             leaderboard?: LeaderboardEntry[];
+            commentary?: string;
+            commentarySource?: 'llm' | 'cache';
+            seq?: number;
           } & Partial<BallDTO> &
-            Partial<ChatMessageDTO>;
+            Partial<ChatMessageDTO> &
+            Partial<InningsSummaryDTO>;
 
           if (payload.type === 'ball' && typeof payload.seq === 'number') {
             applyIncomingBall(payload as BallDTO);
+          } else if (
+            payload.type === 'commentary' &&
+            typeof payload.seq === 'number' &&
+            typeof payload.commentary === 'string'
+          ) {
+            setBalls((prev) =>
+              prev.map((ball) =>
+                ball.seq === payload.seq
+                  ? {
+                      ...ball,
+                      commentary: payload.commentary!,
+                      commentarySource: payload.commentarySource ?? 'llm',
+                    }
+                  : ball,
+              ),
+            );
+          } else if (payload.type === 'summary' && typeof payload.summaryText === 'string') {
+            const incoming = payload as InningsSummaryDTO;
+            setSummaries((prev) => {
+              const filtered = prev.filter(
+                (s) => !(s.loop === incoming.loop && s.innings === incoming.innings),
+              );
+              return [...filtered, incoming].sort((a, b) => a.innings - b.innings);
+            });
           } else if (payload.type === 'chat' && typeof payload.id === 'string') {
             appendChatMessage(payload as ChatMessageDTO);
           } else if (payload.type === 'leaderboard' && Array.isArray(payload.leaderboard)) {
@@ -292,6 +325,15 @@ export function LiveMatch({ match, user }: LiveMatchProps) {
       })
       .finally(() => {
         if (!cancelledRef.current) setChatLoading(false);
+      });
+
+    fetchSummaries(match.id)
+      .then((res) => {
+        if (cancelledRef.current) return;
+        setSummaries(res.summaries);
+      })
+      .catch(() => {
+        // Optional enhancement; never block live feed if summary load fails.
       });
 
     // 1. Fetch historical balls first (server-computed scoreboard included).
@@ -441,7 +483,7 @@ export function LiveMatch({ match, user }: LiveMatchProps) {
           <div
             role="tablist"
             aria-label="Match sections"
-            className="mt-4 grid grid-cols-4 gap-1 rounded-lg bg-slate-950/80 p-1"
+            className="mt-4 grid grid-cols-5 gap-1 rounded-lg bg-slate-950/80 p-1"
           >
             {(
               [
@@ -449,6 +491,7 @@ export function LiveMatch({ match, user }: LiveMatchProps) {
                 { id: 'predict', label: 'Predict' },
                 { id: 'board', label: 'Board' },
                 { id: 'chat', label: 'Chat' },
+                { id: 'ask', label: 'Ask' },
               ] as const
             ).map((tab) => (
               <button
@@ -457,7 +500,7 @@ export function LiveMatch({ match, user }: LiveMatchProps) {
                 role="tab"
                 aria-selected={activeTab === tab.id}
                 onClick={() => setActiveTab(tab.id)}
-                className={`rounded-md px-2 py-1.5 text-xs font-semibold transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-400 ${
+                className={`rounded-md px-1.5 py-1.5 text-xs font-semibold transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-400 ${
                   activeTab === tab.id
                     ? 'bg-emerald-500 text-slate-950'
                     : 'text-slate-300 hover:bg-slate-800'
@@ -471,6 +514,34 @@ export function LiveMatch({ match, user }: LiveMatchProps) {
           <div className="mt-4">
             {activeTab === 'feed' && (
               <>
+                {summaries.length > 0 && (
+                  <div className="mb-3 space-y-2">
+                    {summaries
+                      .filter((s) => s.loop === (scoreView?.loop ?? s.loop))
+                      .map((s) => (
+                        <div
+                          key={`${s.loop}:${s.innings}`}
+                          className="rounded-lg border border-emerald-500/25 bg-emerald-500/5 p-3"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <p className="text-[11px] font-semibold uppercase tracking-wide text-emerald-300">
+                              Innings {s.innings} Summary
+                            </p>
+                            <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-300">
+                              {s.provider}
+                            </span>
+                          </div>
+                          <p className="mt-1 text-xs text-slate-100">{s.summaryText}</p>
+                          <ul className="mt-1.5 list-disc space-y-0.5 pl-4 text-[11px] text-slate-300">
+                            {s.highlights.map((h, idx) => (
+                              <li key={idx}>{h}</li>
+                            ))}
+                          </ul>
+                        </div>
+                      ))}
+                  </div>
+                )}
+
                 <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-400">
                   Ball-by-ball feed
                 </h3>
@@ -500,7 +571,14 @@ export function LiveMatch({ match, user }: LiveMatchProps) {
                                 Inn {ball.innings} &middot; {overLabel} &middot; {ball.bowler} to{' '}
                                 {ball.batter}
                               </span>
-                              <span className="tabular-nums text-slate-500">#{ball.seq}</span>
+                              <span className="flex items-center gap-1.5 tabular-nums text-slate-500">
+                                {ball.commentarySource !== 'template' && (
+                                  <span className="rounded bg-emerald-500/15 px-1 py-0.5 text-[9px] font-semibold uppercase text-emerald-300">
+                                    {ball.commentarySource === 'llm' ? 'AI' : 'AI·C'}
+                                  </span>
+                                )}
+                                #{ball.seq}
+                              </span>
                             </div>
                             <p className="mt-1 text-sm text-slate-200">{ball.commentary}</p>
                           </div>
@@ -540,6 +618,8 @@ export function LiveMatch({ match, user }: LiveMatchProps) {
                 onMessageSent={appendChatMessage}
               />
             )}
+
+            {activeTab === 'ask' && <AskPanel matchId={match.id} />}
           </div>
         </>
       )}

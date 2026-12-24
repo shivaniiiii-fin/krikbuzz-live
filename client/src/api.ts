@@ -153,6 +153,24 @@ export interface ChatMessageDTO {
   createdAt: string;
 }
 
+export interface AskMatchResponse {
+  answer: string;
+  intent: string;
+  source: 'llm' | 'template' | 'cache' | 'refusal';
+  matchId: string;
+}
+
+export interface InningsSummaryDTO {
+  type: 'summary';
+  matchId: string;
+  loop: number;
+  innings: 1 | 2;
+  summaryText: string;
+  highlights: string[];
+  provider: string;
+  createdAt: string;
+}
+
 export class ApiError extends Error {
   status: number;
   retryAfterSeconds?: number;
@@ -265,6 +283,19 @@ export function postChatMessage(
     method: 'POST',
     body: JSON.stringify({ text }),
   });
+}
+
+export function askMatch(matchId: string, question: string): Promise<AskMatchResponse> {
+  return apiRequest(`/api/matches/${encodeURIComponent(matchId)}/ask`, {
+    method: 'POST',
+    body: JSON.stringify({ question }),
+  });
+}
+
+export function fetchSummaries(
+  matchId: string,
+): Promise<{ matchId: string; loop: number; summaries: InningsSummaryDTO[] }> {
+  return apiRequest(`/api/matches/${encodeURIComponent(matchId)}/summaries`);
 }
 
 export function fetchMe(): Promise<{ user: User }> {
