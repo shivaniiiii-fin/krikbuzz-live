@@ -1,5 +1,6 @@
 import type { DbClient } from '../db.js';
 import { attachScoresToBalls, computeMatchScoreboard } from './scoring.js';
+import { SCRIPTED_DEMO_OVERS_PER_INNINGS } from './scriptedMatch.js';
 import type { BallDTO, BallRecord, MatchScoreboard } from './types.js';
 
 export interface MatchRow {
@@ -100,11 +101,14 @@ export async function getCurrentScoreboard(
   );
 
   const balls = attachScoresToBalls(loopRes.rows);
+  const oversPerInnings =
+    match.id === 'demo' ? SCRIPTED_DEMO_OVERS_PER_INNINGS : Number(match.overs_per_innings);
+
   return computeMatchScoreboard(balls, {
     matchId: match.id,
     teamA: match.team_a,
     teamB: match.team_b,
     currentLoop: Number(match.current_loop),
-    oversPerInnings: Number(match.overs_per_innings),
+    oversPerInnings,
   });
 }

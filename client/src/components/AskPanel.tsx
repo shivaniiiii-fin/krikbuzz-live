@@ -119,6 +119,15 @@ export function AskPanel({ matchId }: AskPanelProps) {
             </span>
           </div>
           <p className="text-sm text-slate-100">{response.answer}</p>
+          {response.snapshot && (
+            <p className="mt-2 border-t border-slate-800/80 pt-1.5 text-[11px] tabular-nums text-slate-400">
+              Snapshot: Inn {response.snapshot.innings} · {response.snapshot.overs} ov ·{' '}
+              {response.snapshot.runs}/{response.snapshot.wickets} · RR {response.snapshot.runRate}
+              {response.snapshot.innings === 2 && response.snapshot.requiredRunRate !== null
+                ? ` · RRR ${response.snapshot.requiredRunRate}`
+                : ''}
+            </p>
+          )}
         </div>
       )}
 

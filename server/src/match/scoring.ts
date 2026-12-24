@@ -94,6 +94,7 @@ export function toScoreSnapshot(inningsScore: InningsScore): ScoreSnapshot {
     wickets: inningsScore.wickets,
     legalBalls: inningsScore.legalBalls,
     overs: inningsScore.overs,
+    runRate: inningsScore.runRate,
   };
 }
 
@@ -161,6 +162,7 @@ export function attachScoresToBalls(
         wickets: current.wickets,
         legalBalls: current.legalBalls,
         overs: formatOvers(current.legalBalls),
+        runRate: computeRunRate(current.runs, current.legalBalls),
       },
     };
   });
@@ -205,6 +207,17 @@ export function computeMatchScoreboard(
   const currentOver = Math.floor((hasInnings2 ? innings2!.legalBalls : innings1.legalBalls) / 6);
 
   const maxLegalBalls = meta.oversPerInnings ? meta.oversPerInnings * 6 : null;
+  const ballsRemaining =
+    maxLegalBalls !== null && innings2 !== null
+      ? Math.max(0, maxLegalBalls - innings2.legalBalls)
+      : null;
+  const requiredRunRate =
+    requiredRuns !== null && ballsRemaining !== null && ballsRemaining > 0
+      ? computeRunRate(requiredRuns, ballsRemaining)
+      : requiredRuns === 0
+        ? 0
+        : null;
+
   const isComplete = Boolean(
     innings2 &&
       target !== null &&
@@ -225,6 +238,7 @@ export function computeMatchScoreboard(
     innings2,
     target,
     requiredRuns,
+    requiredRunRate,
     lastSeq,
     currentOver,
     isComplete,

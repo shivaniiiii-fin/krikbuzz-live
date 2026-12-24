@@ -1,8 +1,8 @@
 import type { DbPool } from '../db.js';
 import { getMatchById } from './ballsRepo.js';
 import { scoreCompletedOver } from './predictions.js';
-import { formatOvers } from './scoring.js';
-import { SCRIPTED_DEMO_MATCH } from './scriptedMatch.js';
+import { computeRunRate, formatOvers } from './scoring.js';
+import { SCRIPTED_DEMO_MATCH, SCRIPTED_DEMO_OVERS_PER_INNINGS } from './scriptedMatch.js';
 import type { BallDTO, BallRecord, ScriptedDelivery } from './types.js';
 
 export const DEFAULT_TICK_INTERVAL_MS = 2500;
@@ -260,6 +260,22 @@ export class MatchSimulator {
         const legalBalls = Number(agg.legal_balls);
         const currentOver = Math.floor(legalBalls / 6);
 
+        let requiredRunRate: number | null = null;
+        if (delivery.innings === 2) {
+          const inn1Res = await client.query<{ runs: number }>(
+            `SELECT COALESCE(SUM(runs_off_bat + extras), 0)::int AS runs
+             FROM balls
+             WHERE match_id = $1 AND loop = $2 AND innings = 1`,
+            [matchId, loop],
+          );
+          const target = Number(inn1Res.rows[0]?.runs ?? 0) + 1;
+          const runsNeeded = Math.max(0, target - Number(agg.runs));
+          const maxLegalBalls = SCRIPTED_DEMO_OVERS_PER_INNINGS * 6;
+          const ballsLeft = Math.max(0, maxLegalBalls - legalBalls);
+          requiredRunRate =
+            runsNeeded === 0 ? 0 : ballsLeft > 0 ? computeRunRate(runsNeeded, ballsLeft) : null;
+        }
+
         await client.query(
           `UPDATE matches
            SET current_loop = $2,
@@ -350,6 +366,8 @@ export class MatchSimulator {
             wickets: Math.min(10, Number(agg.wickets)),
             legalBalls,
             overs: formatOvers(legalBalls),
+            runRate: computeRunRate(Number(agg.runs), legalBalls),
+            requiredRunRate,
           },
         };
       } catch (err) {

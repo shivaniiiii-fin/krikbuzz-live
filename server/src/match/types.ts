@@ -48,6 +48,8 @@ export interface ScoreSnapshot {
   wickets: number;
   legalBalls: number;
   overs: string;
+  runRate: number;
+  requiredRunRate?: number | null;
 }
 
 export interface BallDTO {
@@ -104,6 +106,7 @@ export interface MatchScoreboard {
   innings2: InningsScore | null;
   target: number | null;
   requiredRuns: number | null;
+  requiredRunRate: number | null;
   lastSeq: number;
   currentOver: number;
   isComplete: boolean;

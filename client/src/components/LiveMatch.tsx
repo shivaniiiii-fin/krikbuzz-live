@@ -28,6 +28,8 @@ interface LiveScoreView {
   runs: number;
   wickets: number;
   overs: string;
+  runRate: number;
+  requiredRunRate: number | null;
   innings1Runs: number | null;
   innings1Wickets: number | null;
   innings1Overs: string | null;
@@ -99,6 +101,9 @@ function deriveScoreViewFromBall(
     runs: ball.score.runs,
     wickets: ball.score.wickets,
     overs: ball.score.overs,
+    runRate: ball.score.runRate,
+    requiredRunRate:
+      ball.innings === 2 ? (ball.score.requiredRunRate ?? (sameLoop ? prev.requiredRunRate : null)) : null,
     innings1Runs,
     innings1Wickets,
     innings1Overs,
@@ -360,6 +365,8 @@ export function LiveMatch({ match, user }: LiveMatchProps) {
           runs: activeInnings.runs,
           wickets: activeInnings.wickets,
           overs: activeInnings.overs,
+          runRate: activeInnings.runRate,
+          requiredRunRate: sb.requiredRunRate,
           innings1Runs: sb.innings1.runs,
           innings1Wickets: sb.innings1.wickets,
           innings1Overs: sb.innings1.overs,
@@ -465,6 +472,12 @@ export function LiveMatch({ match, user }: LiveMatchProps) {
                   <span className="ml-2 text-base font-medium text-slate-400">
                     ({scoreView.overs} ov)
                   </span>
+                </p>
+                <p className="mt-1 text-xs font-medium tabular-nums text-slate-300">
+                  RR {scoreView.runRate}
+                  {scoreView.innings === 2 && scoreView.requiredRunRate !== null && (
+                    <span className="ml-2 text-amber-300">RRR {scoreView.requiredRunRate}</span>
+                  )}
                 </p>
               </div>
 
