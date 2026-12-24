@@ -217,6 +217,7 @@ describe('simulator, balls API, and WebSocket replay', () => {
       wickets: 0,
       legalBalls: 2,
       overs: '0.2',
+      runRate: 18,
     });
 
     expect((await request(app).get('/api/matches/demo/balls?since=-1')).status).toBe(400);

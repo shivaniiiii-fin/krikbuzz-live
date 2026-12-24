@@ -143,8 +143,8 @@ describe('cricket scoring pure functions', () => {
     const prior = new Map([['1:1', { runs: 10, wickets: 1, legalBalls: 6 }]]);
     const scored = attachScoresToBalls(rows, prior);
 
-    expect(scored[0].score).toEqual({ runs: 14, wickets: 1, legalBalls: 7, overs: '1.1' });
-    expect(scored[1].score).toEqual({ runs: 15, wickets: 1, legalBalls: 7, overs: '1.1' });
+    expect(scored[0].score).toEqual({ runs: 14, wickets: 1, legalBalls: 7, overs: '1.1', runRate: 12 });
+    expect(scored[1].score).toEqual({ runs: 15, wickets: 1, legalBalls: 7, overs: '1.1', runRate: 12.86 });
   });
 
   it('computes match scoreboard across innings transition and target calculation', () => {

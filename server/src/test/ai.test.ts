@@ -1,6 +1,11 @@
 import request from 'supertest';
 import { describe, expect, it, vi } from 'vitest';
-import { AskMatchService, verifyGroundedNumbers } from '../ai/askMatch.js';
+import {
+  AskMatchService,
+  classifyQuestionsLocally,
+  verifyFactBindings,
+  verifyGroundedNumbers,
+} from '../ai/askMatch.js';
 import {
   BackgroundCommentaryService,
   validateCommentaryLine,
@@ -448,4 +453,119 @@ describe('Ask Match, AI moderation, and Innings Summaries', () => {
       await ctx.close();
     }
   }, 10_000);
+
+  it('regression: rejects swapped run-rate number even when it appears elsewhere in facts', async () => {
+    const ctx = await createTestDb();
+    try {
+      const simulator = new MatchSimulator({ db: ctx.db });
+      // Bowl all 21 balls of Innings 1 + all 7 balls of Innings 2 Over 1 = 28 balls
+      // At this exact point: BLR are 10/0 in 1.0 ov -> currentRunRate = 10, ballsLeft = 12!
+      for (let i = 0; i < 28; i++) {
+        await simulator.step('demo');
+      }
+
+      // Gemini erroneously swaps ballsLeft (12) into the current run rate slot!
+      const swappingLlm: LlmClient = {
+        generate: async () => ({
+          text: '{"answer":"BLR\'s current run rate is 12 runs per over."}',
+          provider: 'gemini',
+          model: 'gemini-3.5-flash-lite',
+        }),
+      };
+
+      const askBad = new AskMatchService({ db: ctx.db, llm: swappingLlm });
+      const rejected = await askBad.ask('demo', 'What is the current run rate?');
+      expect(rejected?.source).toBe('template');
+      expect(rejected?.answer).toContain('current run rate is 10');
+      expect(rejected?.snapshot).toMatchObject({
+        loop: 1,
+        innings: 2,
+        runs: 10,
+        wickets: 0,
+        overs: '1.0',
+        runRate: 10,
+        lastSeq: 28,
+      });
+
+      // Accurate LLM wording with exact run rate 10 passes verification as source: 'llm'
+      const accurateLlm: LlmClient = {
+        generate: async () => ({
+          text: '{"answer":"BLR have a current run rate of 10 runs per over."}',
+          provider: 'gemini',
+          model: 'gemini-3.5-flash-lite',
+        }),
+      };
+      const askGood = new AskMatchService({ db: ctx.db, llm: accurateLlm });
+      const accepted = await askGood.ask('demo', 'What is the current run rate?');
+      expect(accepted?.source).toBe('llm');
+      expect(accepted?.answer).toContain('10');
+
+      // Direct unit check on verifyFactBindings
+      expect(
+        verifyFactBindings('The current run rate is 12 and RRR is 10.', {
+          intent: 'run_rate',
+          templateAnswer: '',
+          facts: { currentRunRate: 10, requiredRunRate: 12 },
+          allowedNumbers: new Set(['10', '12']),
+        }),
+      ).toBe(false);
+    } finally {
+      await ctx.close();
+    }
+  });
+
+  it('regression: answers multi-intent question (last over + target + run rate) from one consistent snapshot', async () => {
+    const ctx = await createTestDb();
+    try {
+      const simulator = new MatchSimulator({ db: ctx.db });
+      // Finish Loop 1 completely (42 balls) + bowl 28 balls in Loop 2 (Inn 2, 1.0 ov, 10/0)
+      for (let i = 0; i < 70; i++) {
+        await simulator.step('demo');
+      }
+
+      const question =
+        'What happened in the last over, what is the target, and what is the current run rate?';
+      expect(classifyQuestionsLocally(question)).toEqual(['last_over', 'target', 'run_rate']);
+
+      const askService = new AskMatchService({
+        db: ctx.db,
+        llm: new FallbackLlmClient({}),
+      });
+      const res = await askService.ask('demo', question);
+
+      expect(res?.source).toBe('template');
+      expect(res?.intents).toEqual(['last_over', 'target', 'run_rate']);
+      expect(res?.answer).toContain('Over 1');
+      expect(res?.answer).toContain('target is');
+      expect(res?.answer).toContain('current run rate is 10');
+      expect(res?.snapshot).toMatchObject({
+        loop: 2,
+        innings: 2,
+        runs: 10,
+        wickets: 0,
+        overs: '1.0',
+        runRate: 10,
+        lastSeq: 70,
+      });
+
+      // Verify LLM multi-intent classification also parses {"intents": [...]}
+      const multiLlm: LlmClient = {
+        generate: async () => ({
+          text: '{"intents":["last_over","target","run_rate"]}',
+          provider: 'gemini',
+          model: 'gemini-3.5-flash-lite',
+        }),
+      };
+      const askParaphrased = new AskMatchService({ db: ctx.db, llm: multiLlm });
+      const paraRes = await askParaphrased.ask(
+        'demo',
+        'Break down the most recent six deliveries, what total wins it, and how fast they are moving.',
+      );
+      expect(paraRes?.intents).toEqual(['last_over', 'target', 'run_rate']);
+      expect(paraRes?.source).toBe('template');
+      expect(paraRes?.snapshot?.loop).toBe(2);
+    } finally {
+      await ctx.close();
+    }
+  });
 });
