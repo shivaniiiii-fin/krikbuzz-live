@@ -3,12 +3,15 @@ import express from 'express';
 import helmet from 'helmet';
 import fs from 'node:fs';
 import path from 'node:path';
+import { AskMatchService } from './ai/askMatch.js';
+import { FallbackLlmClient } from './ai/provider.js';
 import type { ChatMessageDTO } from './chat/chatRepo.js';
 import type { LlmModerationProvider } from './chat/moderation.js';
 import type { AppConfig } from './config.js';
 import type { DbPool } from './db.js';
 import type { MatchSimulator } from './match/simulator.js';
 import { errorHandler } from './middleware/errorHandler.js';
+import { createAiRouter } from './routes/ai.js';
 import { createAuthRouter } from './routes/auth.js';
 import { createHealthRouter } from './routes/health.js';
 import { createMatchesRouter } from './routes/matches.js';
@@ -24,6 +27,9 @@ export interface CreateAppOptions {
   moderationTimeoutMs?: number;
   chatRateLimitMax?: number;
   chatRateLimitWindowMs?: number;
+  askService?: AskMatchService;
+  askRateLimitMax?: number;
+  askRateLimitWindowMs?: number;
 }
 
 export function createApp(options: CreateAppOptions): express.Express {
@@ -37,7 +43,11 @@ export function createApp(options: CreateAppOptions): express.Express {
     moderationTimeoutMs,
     chatRateLimitMax,
     chatRateLimitWindowMs,
+    askRateLimitMax,
+    askRateLimitWindowMs,
   } = options;
+  const askService =
+    options.askService ?? new AskMatchService({ db, llm: new FallbackLlmClient({}) });
   const app = express();
 
   // Render runs behind a reverse proxy; trust one hop for req.ip rate limiting.
@@ -78,6 +88,15 @@ export function createApp(options: CreateAppOptions): express.Express {
       moderationTimeoutMs,
       chatRateLimitMax,
       chatRateLimitWindowMs,
+    }),
+  );
+  app.use(
+    '/api/matches',
+    createAiRouter({
+      db,
+      askService,
+      askRateLimitMax: askRateLimitMax ?? config.askRateLimitMax,
+      askRateLimitWindowMs: askRateLimitWindowMs ?? config.askRateLimitWindowMs,
     }),
   );
 

@@ -15,6 +15,7 @@ export interface MatchSimulatorOptions {
   retainedLoops?: number;
   onBall?: (ball: BallDTO) => void;
   onOverScored?: (matchId: string) => void | Promise<void>;
+  onInningsComplete?: (matchId: string, loop: number, innings: 1 | 2) => void | Promise<void>;
   onError?: (matchId: string, err: unknown) => void;
 }
 
@@ -46,6 +47,11 @@ export class MatchSimulator {
   private readonly retainedLoops: number;
   private readonly onBall?: (ball: BallDTO) => void;
   private readonly onOverScored?: (matchId: string) => void | Promise<void>;
+  private readonly onInningsComplete?: (
+    matchId: string,
+    loop: number,
+    innings: 1 | 2,
+  ) => void | Promise<void>;
   private readonly onError: (matchId: string, err: unknown) => void;
 
   private readonly timers = new Map<string, NodeJS.Timeout>();
@@ -59,6 +65,7 @@ export class MatchSimulator {
     this.retainedLoops = options.retainedLoops ?? DEFAULT_RETAINED_LOOPS;
     this.onBall = options.onBall;
     this.onOverScored = options.onOverScored;
+    this.onInningsComplete = options.onInningsComplete;
     this.onError =
       options.onError ??
       ((matchId, err) => {
@@ -153,6 +160,7 @@ export class MatchSimulator {
     this.inFlight.add(matchId);
     let savedBall: BallDTO | null = null;
     let scoredAnyPrediction = false;
+    let completedInnings: { loop: number; innings: 1 | 2 } | null = null;
 
     try {
       const client = await this.db.connect();
@@ -195,6 +203,10 @@ export class MatchSimulator {
         }
 
         const delivery = this.script[deliveryIndex];
+        const nextDelivery = this.script[deliveryIndex + 1];
+        if (!nextDelivery || nextDelivery.innings !== delivery.innings) {
+          completedInnings = { loop, innings: delivery.innings };
+        }
 
         const insertRes = await client.query<BallRecord>(
           `INSERT INTO balls (
@@ -362,6 +374,14 @@ export class MatchSimulator {
 
       if (scoredAnyPrediction && this.onOverScored) {
         Promise.resolve(this.onOverScored(matchId)).catch((err: unknown) => {
+          this.onError(matchId, err);
+        });
+      }
+
+      if (completedInnings && this.onInningsComplete) {
+        Promise.resolve(
+          this.onInningsComplete(matchId, completedInnings.loop, completedInnings.innings),
+        ).catch((err: unknown) => {
           this.onError(matchId, err);
         });
       }

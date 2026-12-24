@@ -1,6 +1,11 @@
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { AskMatchService } from './ai/askMatch.js';
+import { BackgroundCommentaryService } from './ai/commentary.js';
+import { createLlmModerationProvider } from './ai/moderationAdapter.js';
+import { FallbackLlmClient } from './ai/provider.js';
+import { generateInningsSummary } from './ai/summaries.js';
 import { createApp } from './app.js';
 import { loadConfig } from './config.js';
 import { createPool } from './db.js';
@@ -31,16 +36,52 @@ async function start(): Promise<void> {
     console.log(`Seeded admin account: ${config.adminEmail}`);
   }
 
+  const llmClient = new FallbackLlmClient({
+    geminiApiKey: config.geminiApiKey,
+    geminiModel: config.geminiModel,
+    groqApiKey: config.groqApiKey,
+    groqModel: config.groqModel,
+    defaultTimeoutMs: config.llmTimeoutMs,
+  });
+
   const wsHub = new MatchWsHub({ db: pool });
+  const commentaryService = new BackgroundCommentaryService({
+    db: pool,
+    llm: llmClient,
+    batchSize: 20,
+    timeoutMs: Math.max(config.llmTimeoutMs, 6000),
+    onUpdate: (event) => {
+      wsHub.broadcastCommentary(event);
+    },
+  });
+  const askService = new AskMatchService({
+    db: pool,
+    llm: llmClient,
+    timeoutMs: config.llmTimeoutMs,
+  });
+
   const simulator = new MatchSimulator({
     db: pool,
     tickIntervalMs: config.simTickMs,
     onBall: (ball) => {
       wsHub.broadcastBall(ball);
+      // Generate richer AI commentary asynchronously in batches — never blocks feed.
+      commentaryService.enqueue(ball);
     },
     onOverScored: async (matchId) => {
       const leaderboard = await getLeaderboardForMatch(pool, matchId);
       wsHub.broadcastLeaderboard(matchId, leaderboard);
+    },
+    onInningsComplete: async (matchId, loop, innings) => {
+      const summary = await generateInningsSummary(pool, llmClient, {
+        matchId,
+        loop,
+        innings,
+        timeoutMs: config.llmTimeoutMs,
+      });
+      if (summary) {
+        wsHub.broadcastSummary(summary);
+      }
     },
   });
 
@@ -52,6 +93,11 @@ async function start(): Promise<void> {
     onChatMessage: (message) => {
       wsHub.broadcastChat(message);
     },
+    llmModerationProvider: llmClient.hasAnyProvider()
+      ? createLlmModerationProvider(llmClient, Math.min(2500, config.llmTimeoutMs))
+      : undefined,
+    moderationTimeoutMs: Math.min(2500, config.llmTimeoutMs),
+    askService,
   });
   const server = http.createServer(app);
   wsHub.attach(server);

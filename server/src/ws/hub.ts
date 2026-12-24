@@ -1,6 +1,8 @@
 import type http from 'node:http';
 import type { Duplex } from 'node:stream';
 import { WebSocket, WebSocketServer } from 'ws';
+import type { CommentaryUpdateEvent } from '../ai/commentary.js';
+import type { InningsSummaryDTO } from '../ai/summaries.js';
 import type { ChatMessageDTO } from '../chat/chatRepo.js';
 import type { DbClient } from '../db.js';
 import { getBallsAfterSeq, getMatchById } from '../match/ballsRepo.js';
@@ -120,6 +122,14 @@ export class MatchWsHub {
       matchId,
       leaderboard,
     });
+  }
+
+  broadcastCommentary(event: CommentaryUpdateEvent): void {
+    this.broadcastEvent(event.matchId, event);
+  }
+
+  broadcastSummary(summary: InningsSummaryDTO): void {
+    this.broadcastEvent(summary.matchId, summary);
   }
 
   private broadcastEvent(matchId: string, event: unknown): void {

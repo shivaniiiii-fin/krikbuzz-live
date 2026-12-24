@@ -20,6 +20,13 @@ export interface AppConfig {
   loginRateLimitWindowMs: number;
   autoStartDemo: boolean;
   simTickMs: number;
+  geminiApiKey: string;
+  geminiModel: string;
+  groqApiKey: string;
+  groqModel: string;
+  llmTimeoutMs: number;
+  askRateLimitMax: number;
+  askRateLimitWindowMs: number;
 }
 
 function parsePositiveInt(value: string | undefined, fallback: number): number {
@@ -50,5 +57,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     loginRateLimitWindowMs: parsePositiveInt(env.LOGIN_RATE_LIMIT_WINDOW_MS, 15 * 60 * 1000),
     autoStartDemo: env.AUTO_START_DEMO !== 'false',
     simTickMs: parsePositiveInt(env.SIM_TICK_MS, 2500),
+    geminiApiKey: (env.GEMINI_API_KEY ?? '').trim(),
+    geminiModel: (env.GEMINI_MODEL ?? 'gemini-3.5-flash-lite').trim() || 'gemini-3.5-flash-lite',
+    groqApiKey: (env.GROQ_API_KEY ?? '').trim(),
+    groqModel: (env.GROQ_MODEL ?? 'openai/gpt-oss-20b').trim() || 'openai/gpt-oss-20b',
+    llmTimeoutMs: parsePositiveInt(env.LLM_TIMEOUT_MS, 5000),
+    askRateLimitMax: parsePositiveInt(env.ASK_RATE_LIMIT_MAX, 10),
+    askRateLimitWindowMs: parsePositiveInt(env.ASK_RATE_LIMIT_WINDOW_MS, 60_000),
   };
 }
