@@ -140,3 +140,56 @@
    With `ROW_NUMBER()`, tied fans get different ranks (1 and 2). With `RANK()`, tied fans share rank 1 and the next fan gets rank 3 (`1, 1, 3`).
 5. **Why run local word-list moderation before calling an LLM, and return HTTP `422`?**
    The local word list is instant, free, and keeps working if the LLM quota runs out or times out. HTTP `422 Unprocessable Entity` clearly separates valid-syntax content rejected by policy from malformed requests (`400`) or rate limits (`429`).
+
+---
+
+## Day 4: AI Provider, Batched Commentary, Ask Match, AI Moderation & Innings Summaries
+
+### Simple explanation of the AI integration
+We added **one reusable backend LLM layer** (`FallbackLlmClient`) that tries **Google Gemini** first, falls back to **Groq** if Gemini fails/rate-limits/times out, and falls back to **plain deterministic templates** if both fail or have no API keys. The browser never sees any API key, and the live match feed never waits for AI.
+
+### Data flow
+- **AI Commentary (non-blocking):**
+  1. Ball is saved to Postgres and broadcast immediately with its template line.
+  2. `BackgroundCommentaryService.enqueue(ball)` checks `commentary_cache` by canonical delivery content. On a hit (like Loop 2+), it updates the ball instantly with **zero LLM calls**.
+  3. On a cache miss, balls batch up (20 per call), go to Gemini → Groq, pass strict validation (no invented numbers, unknown players, or contradicted events), save to `commentary_cache`, update `balls`, and push `{ type: "commentary", seq, commentary }` over WebSocket to patch the feed in place.
+- **Ask Match (grounded Q&A):**
+  1. Fan asks a question (`POST /api/matches/:id/ask`).
+  2. Rate limiter checks quota (`429` if exceeded); local keyword matcher picks a fixed DB query intent (saving quota), falling back to the LLM classifier only when ambiguous.
+  3. Postgres computes every number via fixed parameterized queries (zero LLM-generated SQL).
+  4. The LLM may only rephrase the verified JSON facts. A numeric guardrail (`verifyGroundedNumbers`) rejects any invented number and keeps the exact template answer instead.
+- **AI Moderation:** Existing English/Hinglish word list runs first → `moderation_cache` → Gemini/Groq adapter with short timeout → safe fallback to word list.
+- **Innings Summaries:** Generated asynchronously when an innings finishes, validated for exact numeric accuracy and 3 highlights, cached permanently per `(match_id, loop, innings)` in `innings_summaries`, and broadcast as `{ type: "summary", ... }`.
+
+### Why Gemini and Groq?
+- **Gemini (`gemini-3.5-flash-lite`):** Official free tier with no credit card required, fast structured JSON support, and ideal for high-volume short tasks (batch commentary, classification, summaries). We pass the key in the `x-goog-api-key` header and omit deprecated sampling params (`temperature`/`top_p`/`top_k`).
+- **Groq (`openai/gpt-oss-20b`):** Very fast OpenAI-compatible fallback endpoint with its own separate free-tier quota (~10 RPM / 100 RPD), so if Gemini hits a `429` or outage, Krikbuzz Live keeps working smoothly.
+
+### How fallback and caching work
+- **Fallback chain:** `Gemini → Groq → Deterministic Template` (every feature still gives accurate, useful output even with zero API keys!).
+- **Caching layers:**
+  - `commentary_cache` (by delivery content) → repeated demo loops cost **0** AI calls.
+  - `moderation_cache` (by SHA-256 of normalized text) → repeated chat phrases cost **0** AI calls.
+  - `innings_summaries` (by `match_id, loop, innings`) → each innings summary is computed once.
+  - Short 60s in-memory Ask cache (by `matchId, latestSeq, question`) → identical questions on the same ball cost **0** AI calls.
+
+### Important files to read
+- [provider.ts](file:///c:/Users/shiva/OneDrive/Desktop/Projects/krikbuzz-live/server/src/ai/provider.ts) — `FallbackLlmClient`, `callGemini`, `callGroq`, timeout & retry rules.
+- [commentary.ts](file:///c:/Users/shiva/OneDrive/Desktop/Projects/krikbuzz-live/server/src/ai/commentary.ts) — batching, `commentary_cache`, and hallucination validator.
+- [askMatch.ts](file:///c:/Users/shiva/OneDrive/Desktop/Projects/krikbuzz-live/server/src/ai/askMatch.ts) — fixed DB query intents, prompt-injection framing, and numeric grounding check.
+- [moderationAdapter.ts](file:///c:/Users/shiva/OneDrive/Desktop/Projects/krikbuzz-live/server/src/ai/moderationAdapter.ts) — connects `FallbackLlmClient` to Day 3 moderation.
+- [summaries.ts](file:///c:/Users/shiva/OneDrive/Desktop/Projects/krikbuzz-live/server/src/ai/summaries.ts) — cached 3-highlight innings summaries.
+- [ai.ts](file:///c:/Users/shiva/OneDrive/Desktop/Projects/krikbuzz-live/server/src/routes/ai.ts) — `POST /api/matches/:id/ask` and `GET /api/matches/:id/summaries`.
+- [AskPanel.tsx](file:///c:/Users/shiva/OneDrive/Desktop/Projects/krikbuzz-live/client/src/components/AskPanel.tsx) — mobile Ask Match UI tab.
+
+### 5 Interview Questions & Answers
+1. **Why never let an LLM write SQL or calculate cricket scores directly?**
+   LLMs can hallucinate math or be tricked via prompt injection into running destructive queries. Having fixed parameterized DB queries calculate every fact guarantees 100% accuracy and prevents SQL injection.
+2. **How do you stop an AI commentary generator from slowing down a live sports feed?**
+   Broadcast the ball immediately with a fast template line, enqueue the ball into a background batch queue (`~20` deliveries), and push a separate `{ type: "commentary", seq }` patch later.
+3. **Why cache AI commentary by delivery content instead of by `seq`?**
+   In our looping demo match, `seq` changes every loop, but the scripted delivery content repeats. Keying by content lets Loop 2+ reuse cached lines with zero extra API calls.
+4. **How do you defend against prompt injection in Ask Match and Chat Moderation?**
+   Wrap user text in delimiters (`<user_question>`, `<user_message>`), instruct the model to treat it strictly as data (not instructions), restrict output to a strict JSON schema / allow-listed enum, and verify every number against DB facts before returning.
+5. **Why fail fast on HTTP `429` instead of retrying the same LLM provider?**
+   A `429` means your rate-limit quota is temporarily exhausted — retrying immediately wastes time and worsens throttling. Falling straight through to Groq (or the template fallback) keeps latency low and availability high.
