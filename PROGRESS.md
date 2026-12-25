@@ -1,6 +1,6 @@
 # Krikbuzz Live — Progress
 
-Last updated: Day 6 (25 December 2026)
+Last updated: Day 7 (25 December 2026 — verified & submission-ready)
 
 ## Done
 ### Days 1–3
@@ -87,15 +87,24 @@ Last updated: Day 6 (25 December 2026)
   - `npm run build`: passed (`client` `dist/assets/index-Bazzht3o.css 26.35 kB`, `dist/assets/index-MDYpCHtA.js 270.85 kB`; `server` `tsc` clean)
   - `npm test`: passed (`vitest v5.1.2`, **11/11 test files, 51/51 tests** in `16.68s`, zero warnings)
 
-## Not Done Yet
-- Deploying Day 6 changes (including `pool.on('error')` and `SimulatorLeaderLock`) to Render and re-running the corrected read-only 50-client production load test (do **not** claim production is fixed until verified).
-- Optional Redis pub/sub + `docker-compose.yml` (deferred per `AGENTS.md`: extra #1, and Docker is not installed locally).
-- Optional Day 5 extras (deferred until after mandatory checks): PWA offline scorecard, voice Ask Match, opt-in throttled push notifications.
-- Live verification of Gemini/Groq API responses, screen-reader speech output, and physical-phone network toggling.
+### Day 7 — Production Verification & Submission Readiness
+- Deployed Day 6 (`7d02db8`) to Render (`GET /api/health` → `{"status":"ok"}`, serving `/assets/index-MDYpCHtA.js`).
+- **Verified production read-only 50-client load test** (`https://krikbuzz-live-ogtm.onrender.com`, exit code **`0`**):
+  - Connected: **`50/50`** (`0` failures; handshake `min=436.28 ms`, `avg=533.83 ms`, `p95=652.54 ms`, `max=692.27 ms`)
+  - Actual persisted balls (`> #24832`): **`12`** (`#24833..#24844`), raw `BIGSERIAL` sequence gaps (info): **`0`**
+  - Delivery spread (live fan-out jitter, NOT end-to-end latency): **`min=0.00 ms`, `avg=11.70 ms`, `p95=23.82 ms`, `max=70.02 ms`**; per-ball max spread: `min=9.21 ms`, `avg=28.94 ms`, `p95=70.02 ms`, `max=70.02 ms`
+  - Missing live deliveries (`40` steady clients): **`0`**
+  - Reconnect subset (`10`, offline `6000 ms`, `ballsDuringOffline≈2`): **`reconnected=10`, `failed=0`, `missingAfterReconnect=0`**
+  - Duplicate frames (all clients): **`0`**
+- **Final read-only live browser check** (`https://krikbuzz-live-ogtm.onrender.com`, zero writes / zero fake accounts): **PASS** — `● API Online`, `● Live`, live updates (`#24880 → #24886 → Innings 2 Target 41, RR 12, RRR 14`), `● AI·C` cached AI commentary badges live on Feed, all 5 tabs (`Feed`, `Predict`, `Board`, `Chat`, `Ask`) and `Account` sidebar rendered cleanly, zero uncaught console/page errors.
 
-## Next (Day 7 — buffer, no new features)
-- Deploy Day 6 to Render, confirm only one simulator leader logs startup, and run the corrected read-only 50-client load test against `https://krikbuzz-live-ogtm.onrender.com`.
-- Fresh-browser test of the live link, fix any bugs found, final secret scan, and draft the 3-line submission description (under 600 characters).
+## Not Done Yet (Optional Extras Only — All Mandatory Items Complete)
+- Optional Redis pub/sub + `docker-compose.yml` (deferred per `AGENTS.md`: extra #1, and Docker is not installed locally).
+- Optional Day 5 extras (deferred per `AGENTS.md`): PWA offline scorecard, voice Ask Match, opt-in throttled push notifications.
+- Optional manual check: verify live Gemini/Groq API responses (if keys are configured on Render) and physical-phone network toggling.
+
+## Next
+- Submit Krikbuzz Live before the hackathon deadline (**Sunday 27 December 2026, 11:59 PM IST**).
 
 ## Problems / Notes
 - Note: `npm run load-test -- --url ...` causes npm to intercept `--` flags; prefer `npx tsx scripts/load-test.ts --url ...` so named flags pass cleanly (documented in `README.md`).

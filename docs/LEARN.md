@@ -302,6 +302,7 @@ To prevent that permanently:
 - **PostgreSQL advisory lock (`SimulatorLeaderLock`):** On startup, the server opens one **dedicated standalone `pg.Client`** (never returned to `pg.Pool`) and runs `SELECT pg_try_advisory_lock(hashtext('krikbuzz:sim:demo'))`. Session-level advisory locks work cleanly with Supabase **Session Pooler (port 5432)**. Only the instance holding the lock ticks the simulator; if the lock connection drops, it halts local ticks immediately. If the leader shuts down while a non-leader is already running, the non-leader does **not** auto-promote — it checks once at startup, so a restart or newly deployed instance acquires the freed lock.
 - **Important limitation:** An advisory lock ensures **single-writer simulation**, NOT multi-instance WebSocket fan-out. If you intentionally run multiple serving replicas later, add Redis pub/sub so every replica receives every ball broadcast.
 - **Reconciled load test:** `scripts/load-test.ts` now fetches one final read-only `GET /api/matches/:id/balls?since=<baselineSeq>` snapshot, drains live sockets briefly, and compares clients against **actual persisted rows** — never failing on burned `BIGSERIAL` sequence numbers.
+- **Verified production result (`7d02db8`):** `50/50` clients connected (`handshake avg=533.83 ms`), `12` persisted balls (`#24833..#24844`), `avg` live delivery spread `11.70 ms` (`p95=23.82 ms`), `0` missed live deliveries across `40` steady clients, `10/10` reconnects recovered with `0` missed balls, and `0` duplicates!
 
 ### 5 Interview Questions & Answers
 

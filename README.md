@@ -195,13 +195,24 @@ npx tsx scripts/load-test.ts \
 - Reconnect subset (`10`, offline `4000 ms`, `ballsDuringOffline≈2`): `reconnected=10`, `failed=0`, `missingAfterReconnect=0`
 - Duplicate frames (`all clients`): `0`
 
+### Verified Production Read-Only Run (Render Free + Supabase Pooler, Commit `7d02db8`, 25 Dec 2026 — Exit Code `0`)
+- Command: `npx tsx scripts/load-test.ts --url https://krikbuzz-live-ogtm.onrender.com --match demo --clients 50 --wave-size 10 --wave-delay-ms 250 --duration-ms 20000 --reconnect-clients 10 --reconnect-down-ms 6000`
+- Health warm-up: `GET /api/health` → `{"status":"ok"}`
+- Connected clients: **`50/50`** (`0` failures; handshake `min=436.28 ms`, `avg=533.83 ms`, `p95=652.54 ms`, `max=692.27 ms`)
+- Actual persisted balls (`> #24832`): **`12`** (`#24833..#24844`), raw `BIGSERIAL` gaps (info, non-fatal): **`0`**
+- Delivery spread (live fan-out jitter, NOT end-to-end latency): **`min=0.00 ms`, `avg=11.70 ms`, `p95=23.82 ms`, `max=70.02 ms`**
+- Per-ball max fan-out spread (`last - first`): `min=9.21 ms`, `avg=28.94 ms`, `p95=70.02 ms`, `max=70.02 ms`
+- Missing live deliveries (`40` steady clients): **`0`**
+- Reconnect subset (`10`, offline `6000 ms`, `ballsDuringOffline≈2`): **`reconnected=10`, `failed=0`, `missingAfterReconnect=0`**
+- Duplicate frames (`all clients`): **`0`**
+
 ### Previous Production Read-Only Run (25 Dec 2026 — Before Advisory Lock Fix, Exit Code `1`)
 - Command: `npx tsx scripts/load-test.ts --url https://krikbuzz-live-ogtm.onrender.com --match demo --clients 50 --wave-size 10 --wave-delay-ms 250 --duration-ms 20000 --reconnect-clients 10 --reconnect-down-ms 6000`
 - Connected clients: `50/50` (`0` failures; handshake `min=476.25 ms`, `avg=593.72 ms`, `p95=784.98 ms`, `max=802.29 ms`)
 - Balls observed (`> #24199`): `15` (`#24200..#24221`), union sequence gaps reported by old script: `7`
 - Delivery spread (fan-out jitter, NOT end-to-end latency): `min=0.00 ms`, `avg=81.71 ms`, `p95=535.80 ms`, `max=673.68 ms`; per-ball max spread: `min=17.58 ms`, `avg=133.87 ms`, `p95=673.68 ms`, `max=673.68 ms`
 - Steady clients (`40`): `missed=120` (`3` each); Reconnect subset (`10`, offline `6000 ms`): `reconnected=10`, `failed=0`, `missedAfterRecovery=2`; Duplicates: `0`
-- **Root cause confirmed:** A Supabase read-only query returned all **27 rows for `seq 24199–24225`** with timestamps alternating **~2.2s and ~0.3s** — proving **two simulator instances** were running simultaneously (a local backend + Render production) against the same database. The local backend has since been stopped, and `SimulatorLeaderLock` has been implemented locally to prevent this going forward. **Production has not yet been re-deployed or re-tested after this fix.**
+- **Root cause confirmed & resolved:** A Supabase read-only query returned all **27 rows for `seq 24199–24225`** with timestamps alternating **~2.2s and ~0.3s** — proving **two simulator instances** were running simultaneously (a local backend + Render production) against the same database. Stopping the local backend and deploying `SimulatorLeaderLock` resolved the issue completely (`0` missed live, `0` missed after reconnect, `0` duplicates on the verified `7d02db8` run above).
 
 ---
 
