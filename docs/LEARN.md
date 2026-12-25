@@ -193,3 +193,68 @@ We added **one reusable backend LLM layer** (`FallbackLlmClient`) that tries **G
    Wrap user text in delimiters (`<user_question>`, `<user_message>`), instruct the model to treat it strictly as data (not instructions), restrict output to a strict JSON schema / allow-listed enum, and verify every number against DB facts before returning.
 5. **Why fail fast on HTTP `429` instead of retrying the same LLM provider?**
    A `429` means your rate-limit quota is temporarily exhausted — retrying immediately wastes time and worsens throttling. Falling straight through to Groq (or the template fallback) keeps latency low and availability high.
+
+
+---
+
+## Day 5 — Responsive Frontend, UX Polish & Accessibility
+
+### What we built
+We polished the entire React frontend without touching backend logic, database tables, or API contracts. Every screen now fits cleanly from `360px` phones up to desktop monitors, shows clear loading skeletons and isolated error/retry states, handles WebSocket drops gracefully, and supports full keyboard navigation and accessible announcements.
+
+### Key concepts in simple English
+
+1. **Responsive design and overflow prevention**
+   - Mobile-first means the layout starts as a single clean vertical column (ideal for `360px` and `390px` phones) and expands into a two-column layout on wide screens (`lg:grid-cols-[minmax(0,1fr)_320px]`): live match on the left, sticky `Account` card on the right.
+   - Flex and grid children can quietly push past their container width unless you tell them to shrink (`min-w-0`), wrap (`flex-wrap`), or break long words (`break-words` / `truncate`). Adding `overflow-x: clip` on `body` prevents accidental sideways scrolling while still keeping `position: sticky` working (unlike `overflow-x: hidden`).
+
+2. **Loading skeletons**
+   - Instead of showing blank screens or jumping layouts with a single spinner, a **skeleton** renders soft gray placeholder bars shaped like the real content (`animate-pulse`, `aria-busy="true"`, and a screen-reader-only `role="status"` message).
+   - While a form or question is submitting, we disable inputs, buttons, and chips (`<fieldset disabled={...}>`, `"Sending..."`, `"Asking..."`) so double-taps cannot accidentally send duplicate requests.
+
+3. **Component-level retries**
+   - If the Leaderboard API fails once, the whole scoreboard should not break! Each section (`health`, `matches`, `balls/WS`, `predictions`, `leaderboard`, `chat`, `ask`) owns its own loading state, error alert, and **Retry** button.
+   - In `LiveMatch.tsx`, `loadLeaderboard` and `loadChat` are independent `useCallback` loaders. Clicking **Retry** re-fetches only that panel while the live WebSocket keeps streaming balls uninterrupted.
+   - We also key the WebSocket `useEffect` on `match.id` (storing `match` in a ref) so refreshing the matches list never tears down a healthy live connection.
+
+4. **WebSocket reconnection and missed-ball recovery**
+   - Phones switch networks and Wi-Fi drops all the time. When the socket closes, the client immediately keeps showing the last saved score, displays an amber **reconnecting banner**, and schedules automatic retries with exponential backoff (`1s, 2s, 4s ...` capped at `15s`).
+   - Because the client remembers its last seen ball number (`lastSeqRef.current`), reconnecting to `/ws?matchId=demo&since=<lastSeq>` triggers the server to replay every missed delivery in order, deduplicated by `seq` — zero gaps and zero manual page refreshes. It also catches up missed chat messages and leaderboard state.
+
+5. **Accessible tabs and skip-to-content links**
+   - **Skip-to-content link:** Keyboard users would otherwise have to press `Tab` through the whole header on every visit. A hidden `<a href="#main-content">` appears at the top-left corner on the very first `Tab`, and pressing `Enter` jumps focus straight to `<main id="main-content" tabIndex={-1}>`.
+   - **Tailwind v4 gotcha we caught and fixed:** Tailwind v4's `.sr-only` hides elements using `clip-path: inset(50%)` (not just the older `clip: rect(...)`). Our `.sr-only-focusable:focus` rule originally only reset `clip: auto`, so the link stayed invisible! Adding `clip-path: none;` and explicit `padding: 0.5rem 0.75rem;` made it appear crisply on focus.
+   - **Accessible tabs:** Both tab bars (`Log in / Sign up` and `Feed / Predict / Board / Chat / Ask`) use `role="tablist"`, `role="tab"`, `role="tabpanel"`, `aria-selected`, `aria-controls`, `aria-labelledby`, and roving `tabIndex` (only the active tab sits in the `Tab` order; **Arrow Left/Right**, **Home**, and **End** move between tabs).
+
+6. **`aria-live`, `role="status"`, and non-color indicators**
+   - Visual updates (like a score changing or an error popping up) can be missed by screen-reader users.
+     - `aria-live="polite"` announces calm updates (score changes, API pill, reconnecting banner) when the user pauses.
+     - `role="status"` wraps loading/progress updates (`"Checking live match stats..."`, `"Saving your prediction..."`).
+     - `role="alert"` announces urgent errors immediately (`422` chat block, `500` API failures).
+   - Never rely on color alone: every status badge pairs color with a distinct symbol + word (`● Live`, `⟳ Reconnecting...`, `▲ Disconnected`, `✓ Scored`, `■ Locked`, `○ Open`, `✓ AI Verified`, `● Cached`, `✓ Match Stats`, `! Off-topic`).
+
+### Files to read
+- `client/src/index.css` — `overflow-x: clip` and the fixed `.sr-only-focusable:focus` rule
+- `client/src/App.tsx` — skip link, responsive two-column desktop layout, sticky Account card, Login/Signup keyboard tabs
+- `client/src/components/LiveMatch.tsx` — scoreboard skeleton, `RR`/`RRR` chips, reconnecting banner, independent retry loaders, Match keyboard tabs, accessible ball badges
+- `client/src/components/PredictionsPanel.tsx` — `<fieldset disabled>` submit guard, non-color status badges, retry
+- `client/src/components/LeaderboardPanel.tsx` — skeleton, error retry, accessible table `<caption className="sr-only">` and `scope="col"`
+- `client/src/components/ChatPanel.tsx` — auto-scroll, `x/300` counter, inline `422`/`429` error alert, retry
+- `client/src/components/AskPanel.tsx` — loading skeleton, duplicate-submit guard, source badges, error retry, snapshot footer
+
+### 5 Interview Questions & Answers
+
+1. **Why is `overflow-x: clip` often better than `overflow-x: hidden` on `body`?**
+   `overflow-x: hidden` creates a scroll container that breaks `position: sticky` on descendant elements (like our desktop `Account` sidebar). `overflow-x: clip` prevents horizontal overflow without breaking sticky positioning.
+
+2. **How do you make a custom tab bar properly keyboard-accessible (ARIA Authoring Practices)?**
+   Use `role="tablist"`, `role="tab"`, and `role="tabpanel"` linked with `aria-controls` / `aria-labelledby`, expose `aria-selected`, use roving `tabIndex` (`0` for active, `-1` for inactive), and handle `ArrowLeft`, `ArrowRight`, `Home`, and `End` keys so users switch tabs without tabbing through every button.
+
+3. **Why did the skip-to-content link stay invisible in Tailwind v4 even after setting `clip: auto`?**
+   Tailwind v4 implements `.sr-only` with `clip-path: inset(50%)` instead of legacy `clip: rect(0, 0, 0, 0)`. Resetting only `clip: auto` leaves `clip-path` active, so you must also set `clip-path: none` on `:focus` (and add `tabIndex={-1}` on `<main id="main-content">` so `Enter` reliably moves focus).
+
+4. **What is the difference between `role="status"` / `aria-live="polite"` and `role="alert"`?**
+   `role="status"` (implicit `aria-live="polite"`) waits for the screen reader to finish its current sentence before reading updates like `"Checking live match stats..."` or a live score change. `role="alert"` (implicit `aria-live="assertive"`) interrupts immediately for urgent errors like a failed API request or rejected chat message.
+
+5. **How does isolating retry handlers improve real-time app reliability?**
+   If Leaderboard or Chat fails to load, isolating its state and retry callback ensures only that panel shows an error and re-fetches on retry — the scoreboard, ball feed, and WebSocket connection stay live and uninterrupted instead of triggering a full-page reload.
