@@ -29,7 +29,7 @@ export function createPool(databaseUrl: string): pg.Pool {
     databaseUrl.includes('127.0.0.1') ||
     databaseUrl.includes('::1');
 
-  return new Pool({
+  const pool = new Pool({
     connectionString: databaseUrl,
     // Supabase session pooler requires TLS in production; skip strict CA for hosted poolers.
     ssl: isLocal ? false : { rejectUnauthorized: false },
@@ -37,4 +37,12 @@ export function createPool(databaseUrl: string): pg.Pool {
     idleTimeoutMillis: 30_000,
     connectionTimeoutMillis: 10_000,
   });
+
+  // Prevent unhandled EventEmitter errors from crashing the process when an idle
+  // connection is closed by the database or hosted pooler (e.g. Supabase).
+  pool.on('error', (err: Error) => {
+    console.error('Unexpected idle PostgreSQL client error:', err.message);
+  });
+
+  return pool;
 }

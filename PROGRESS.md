@@ -1,6 +1,6 @@
 # Krikbuzz Live — Progress
 
-Last updated: Day 5 (25 December 2026)
+Last updated: Day 6 (25 December 2026)
 
 ## Done
 ### Days 1–3
@@ -60,16 +60,45 @@ Last updated: Day 5 (25 December 2026)
   - `npm run build`: passed (`client` `dist/assets/index-Bazzht3o.css 26.35 kB`, `dist/assets/index-MDYpCHtA.js 270.85 kB`; `server` `tsc` clean)
   - `npm test`: passed (`vitest v5.1.2`, 8 test files, **43/43 tests** in `15.13s`)
 
-## Not Done Yet
-- Optional Day 5 extras (deferred until after mandatory Day 6 checks per `AGENTS.md`): PWA with offline scorecard, voice Ask Match, opt-in throttled web push notifications.
-- Adding/verifying live `GEMINI_API_KEY` (and optional `GROQ_API_KEY`) on Render if not yet set, and checking live Render auto-deploy after pushing Day 5.
-- Real screen-reader speech check (NVDA/TalkBack/VoiceOver) and physical-phone Wi-Fi/cellular toggle check.
+### Day 6 — Hardening, Contract Tests, Load Test & Documentation
+- **PostgreSQL pool idle error handler** (`server/src/db.ts`, `server/src/test/db.test.ts`):
+  - Attached `pool.on('error', ...)` so idle socket drops from hosted poolers (e.g., Supabase) log safely instead of crashing the Node process with an unhandled `'error'` event.
+- **Consolidated contract test suite** (`server/src/test/contract.test.ts`):
+  - End-to-end test against one integrated Express + `MatchWsHub` + `MatchSimulator` app on in-memory PGlite covering all 11 required contract items from `AGENTS.md` §5: health, `demo` always-live match, signup/login/RBAC, admin-only `simulate`, `balls?since=<seq>`, unauthenticated WS replay + live balls, leaderboard (`nextOver`), predictions auth/validation, chat auth/`422`/WS broadcast, and `ask`.
+- **Read-only load & reconnect test** (`scripts/load-test.ts`, `"load-test"` script in `package.json`):
+  - Zero new dependencies (Node `fetch`, `performance.now()`, existing `ws`). Strictly read-only endpoints only — never touches auth, chat, AI, prediction, or simulate routes.
+  - Upgraded to reconcile every client against a **final read-only `GET /api/matches/:id/balls?since=<baselineSeq>` snapshot** (with a `1.5s` WS drain window), treat raw `BIGSERIAL` sequence gaps as **informational only** (never falsely failing), exclude startup replay frames from live delivery spread, and print `ballsDuringOffline≈N`.
+  - **Verified local dry-run** (isolated PGlite server at `http://127.0.0.1:4173`, 2s tick, exit code `0`):
+    - Connected: `50/50` (`0` failures; handshake `min=6.20 ms`, `avg=47.17 ms`, `p95=91.26 ms`, `max=110.74 ms`)
+    - Actual persisted balls (`> #33`): `10` (`#34..#43`), raw `BIGSERIAL` gaps (info): `0`
+    - Delivery spread (live fan-out jitter, NOT end-to-end latency): `min=0.00 ms`, `avg=1.24 ms`, `p95=2.85 ms`, `max=3.61 ms`; per-ball max spread: `min=0.91 ms`, `avg=2.31 ms`, `p95=3.61 ms`, `max=3.61 ms`
+    - Missing live deliveries (`40` steady clients): `0`; Reconnect subset (`10`, offline `4000 ms`, `ballsDuringOffline≈2`): `reconnected=10`, `failed=0`, `missingAfterReconnect=0`; duplicates: `0`.
+- **Production anomaly root cause & duplicate simulator prevention** (`server/src/match/simulatorLeader.ts`, `server/src/match/simulator.ts`, `server/src/index.ts`, `server/src/test/simulator-leader.test.ts`):
+  - Prior production run (`25 Dec 2026`, before fix, exit code `1`): `50/50` connected (`avg=593.72 ms`), `15` balls observed (`#24200..#24221`), `40` steady clients missed `120` (`3` each), `10` reconnecting clients recovered them (`missedAfterRecovery=2`), `0` duplicates.
+  - **Root cause confirmed:** Supabase returned **27 rows for `seq 24199–24225`** with timestamps alternating **~2.2s and ~0.3s** — proving **two simulators** (a local backend + Render production) were running against the same Supabase database. Local backend is now stopped.
+  - Implemented `SimulatorLeaderLock` using a **dedicated standalone `pg.Client`** (never returned to `pg.Pool`) with PostgreSQL session-level advisory lock `pg_try_advisory_lock(hashtext('krikbuzz:sim:demo'))` (compatible with Supabase Session Pooler port `5432`).
+  - Only the lock holder starts the simulator; losing the lock connection (`error`/`end`) immediately calls `simulator.stopLocal('demo')` with no continuation; graceful shutdown unlocks and closes cleanly; `AUTO_START_DEMO=false` remains supported.
+  - Fixed a re-entrancy guard in `handleLoss` caught by unit testing.
+  - **Limitation:** Single-leader locking prevents duplicate simulators writing to Postgres — it does **not** solve multi-instance WebSocket fan-out (which requires optional Redis pub/sub).
+- **Comprehensive `README.md`**:
+  - Mermaid architecture diagram, features, tech stack, local setup, full env var reference, required API/WS contract table, 10-loop ball retention policy, single-leader simulator note, corrected load-test instructions + local vs pre-fix production metrics, design trade-offs, and `"What breaks at 100,000 fans"`.
+- **Verified checks**:
+  - `npm run typecheck` (+ strict `tsc --noEmit` on `scripts/load-test.ts`): passed
+  - `npm run build`: passed (`client` `dist/assets/index-Bazzht3o.css 26.35 kB`, `dist/assets/index-MDYpCHtA.js 270.85 kB`; `server` `tsc` clean)
+  - `npm test`: passed (`vitest v5.1.2`, **11/11 test files, 51/51 tests** in `16.68s`, zero warnings)
 
-## Next (Day 6)
-- Optional Redis pub/sub (`REDIS_URL` behind flag + docker-compose proof), contract tests for every required endpoint, `scripts/load-test.ts` (50 clients against live URL + reconnect report), and README (architecture diagram, setup, trade-offs, "what breaks at 100,000 fans").
+## Not Done Yet
+- Deploying Day 6 changes (including `pool.on('error')` and `SimulatorLeaderLock`) to Render and re-running the corrected read-only 50-client production load test (do **not** claim production is fixed until verified).
+- Optional Redis pub/sub + `docker-compose.yml` (deferred per `AGENTS.md`: extra #1, and Docker is not installed locally).
+- Optional Day 5 extras (deferred until after mandatory checks): PWA offline scorecard, voice Ask Match, opt-in throttled push notifications.
+- Live verification of Gemini/Groq API responses, screen-reader speech output, and physical-phone network toggling.
+
+## Next (Day 7 — buffer, no new features)
+- Deploy Day 6 to Render, confirm only one simulator leader logs startup, and run the corrected read-only 50-client load test against `https://krikbuzz-live-ogtm.onrender.com`.
+- Fresh-browser test of the live link, fix any bugs found, final secret scan, and draft the 3-line submission description (under 600 characters).
 
 ## Problems / Notes
+- Note: `npm run load-test -- --url ...` causes npm to intercept `--` flags; prefer `npx tsx scripts/load-test.ts --url ...` so named flags pass cleanly (documented in `README.md`).
 - `server/vitest.config.ts` uses `testTimeout: 15_000` for parallel PGlite cold starts.
 - Verified current API specs from official docs: Gemini `gemini-3.5-flash-lite` omits deprecated `temperature`/`top_p`/`top_k` params; Groq uses `openai/gpt-oss-20b`.
 - `client/package.json` has no frontend unit-test framework installed (verification used isolated browser automation + backend Vitest suite without adding new dependencies).
-- Pre-existing backend backlog item: `server/src/db.ts` still lacks `pool.on('error', ...)` for idle Supabase connection drops.

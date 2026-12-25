@@ -258,3 +258,64 @@ We polished the entire React frontend without touching backend logic, database t
 
 5. **How does isolating retry handlers improve real-time app reliability?**
    If Leaderboard or Chat fails to load, isolating its state and retry callback ensures only that panel shows an error and re-fetches on retry — the scoreboard, ball feed, and WebSocket connection stay live and uninterrupted instead of triggering a full-page reload.
+
+
+---
+
+## Day 6 — Hardening, Contract Tests, Load Testing & Scaling Notes
+
+### What we built
+We hardened the PostgreSQL pool against idle disconnects, added a single consolidated end-to-end contract test covering all 11 required API/WebSocket rules in `AGENTS.md` §5, built a zero-dependency read-only 50-client load & reconnect tester (`scripts/load-test.ts`), ran it safely against an isolated local server, and wrote a complete `README.md` with architecture diagram, setup, retention policy, trade-offs, and `"What breaks at 100,000 fans"`. Optional Redis pub/sub + Docker Compose was intentionally deferred since Docker is not installed locally and free-tier single-instance hosting doesn't need it.
+
+### Key concepts in simple English
+
+1. **Idle database pool error handling (`pool.on('error')`)**
+   - A Postgres pool keeps a few connections open and reused. If Supabase or a network firewall closes an *idle* connection, `pg.Pool` emits an `'error'` event.
+   - In Node.js, an EventEmitter `'error'` with no listener crashes the entire server! Attaching `pool.on('error', ...)` logs the event safely and lets `pg` replace the broken connection on the next query.
+
+2. **Contract tests vs unit tests**
+   - Unit tests check one small function in isolation (like cricket scoring math).
+   - A **contract test** tests the exact public promise your app makes to automated graders and frontends: URL paths, HTTP status codes (`200`, `201`, `400`, `401`, `403`, `422`), JSON fields, auth rules, and WebSocket message shapes — all running together against one real HTTP + WS + Postgres stack.
+
+3. **Delivery spread vs end-to-end latency**
+   - **End-to-end latency** is the time from when the server decides to send a ball until a user's screen receives it. Measuring it across two different computers is tricky because their clocks might differ by tens or hundreds of milliseconds (clock skew).
+   - **Delivery spread** is measured on *one* machine using `performance.now()`: for each ball `seq`, subtract the earliest client's receipt time from every other client's receipt time. It cleanly proves how tightly a broadcast fans out across 50 clients without lying about clock sync.
+
+4. **Staggered connection waves & read-only load testing**
+   - Connecting 50 WebSocket clients in the exact same millisecond creates a burst of DB replay queries (`max: 10` pool connections). Ramping in small waves (`10` clients every `150 ms`) mirrors realistic traffic spikes while keeping free-tier Postgres healthy.
+   - Never run load tests against `signup`/`login` (`bcrypt` + IP lockouts), `ask` (burns free LLM quotas), or destructive write endpoints in production.
+
+5. **What breaks at 100,000 fans (horizontal scaling)**
+   - One Node process runs out of memory/CPU holding 100k WebSocket connections, and one Postgres pool (`max: 10`) gets crushed by reconnect replay queries. Scaling requires multiple stateless WS gateways behind a load balancer, a shared pub/sub bus (Redis/NATS/Kafka), caching recent balls for replay, distributed rate limiting, and extracting the simulator into a single-leader worker.
+
+### Files to read
+- `server/src/db.ts` and `server/src/test/db.test.ts` — `pool.on('error')` handler and test
+- `server/src/match/simulatorLeader.ts` and `server/src/test/simulator-leader.test.ts` — PostgreSQL advisory lock leader election on a dedicated `pg.Client`
+- `server/src/test/contract.test.ts` — single integrated suite verifying `AGENTS.md` §5
+- `scripts/load-test.ts` — DB-reconciled read-only 50-client WS load & reconnect tester
+- `README.md` — architecture diagram, setup, env vars, contract, retention policy, trade-offs, 100k-fan bottlenecks
+
+### Root cause we discovered in production
+During our first read-only 50-client production load test, `40` steady clients each missed `3` balls that `10` reconnecting clients recovered from Postgres replay. Querying Supabase showed **27 rows for `seq 24199–24225`** with timestamps alternating **~2.2s and ~0.3s**. That proved a **local backend** and **Render production** were both running the demo simulator against the same database! Each instance broadcast only to its own in-memory WebSocket rooms.
+
+To prevent that permanently:
+- **PostgreSQL advisory lock (`SimulatorLeaderLock`):** On startup, the server opens one **dedicated standalone `pg.Client`** (never returned to `pg.Pool`) and runs `SELECT pg_try_advisory_lock(hashtext('krikbuzz:sim:demo'))`. Session-level advisory locks work cleanly with Supabase **Session Pooler (port 5432)**. Only the instance holding the lock ticks the simulator; if the lock connection drops, it halts local ticks immediately. If the leader shuts down while a non-leader is already running, the non-leader does **not** auto-promote — it checks once at startup, so a restart or newly deployed instance acquires the freed lock.
+- **Important limitation:** An advisory lock ensures **single-writer simulation**, NOT multi-instance WebSocket fan-out. If you intentionally run multiple serving replicas later, add Redis pub/sub so every replica receives every ball broadcast.
+- **Reconciled load test:** `scripts/load-test.ts` now fetches one final read-only `GET /api/matches/:id/balls?since=<baselineSeq>` snapshot, drains live sockets briefly, and compares clients against **actual persisted rows** — never failing on burned `BIGSERIAL` sequence numbers.
+
+### 5 Interview Questions & Answers
+
+1. **Why can missing `pool.on('error')` crash a Node.js server using `node-postgres`?**
+   `pg.Pool` extends `EventEmitter`. When a database or hosted pooler closes an idle connection, the pool emits an `'error'` event. In Node.js, an unhandled `'error'` event throws synchronously and crashes the whole process, causing downtime until the host restarts it.
+
+2. **Why shouldn't you compute `Date.now() - Date.parse(ball.createdAt)` and report it as "exact latency"?**
+   The client machine and the server have separate clocks that can drift apart by tens or hundreds of milliseconds (or even be negative). Without clock sync, that number mixes network delay with clock skew. Measuring same-machine `performance.now()` delivery spread avoids fake precision.
+
+3. **How do you test that WebSocket reconnect replay drops zero balls under load?**
+   Connect N clients at a baseline `seq`, intentionally disconnect a subset for several seconds while deliveries continue flowing to the remaining clients, reconnect the dropped subset with `?since=<each client's lastSeq>`, and verify every client's received set equals the complete union with zero gaps and zero duplicates.
+
+4. **What is the difference between a unit test and a contract test?**
+   Unit tests verify internal logic in isolation (e.g., scoring a wide or computing run rate). Contract tests verify the external API/WS promises — routes, status codes, required JSON keys, RBAC (`401`/`403`), and WebSocket streaming — integrated end-to-end.
+
+5. **In a 100,000-fan live scoreboard, what happens if a server restarts and everyone reconnects at once?**
+   A "thundering herd" hits PostgreSQL with tens of thousands of simultaneous replay queries. You prevent that with jittered exponential client backoff plus a short in-memory/Redis cache holding the most recent balls per match so reconnects never overwhelm Postgres.

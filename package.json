@@ -17,6 +17,7 @@
     "start": "npm run start --workspace=server",
     "migrate": "npm run migrate --workspace=server",
     "typecheck": "npm run typecheck --workspace=server && npm run typecheck --workspace=client",
-    "test": "npm run test --workspace=server"
+    "test": "npm run test --workspace=server",
+    "load-test": "tsx scripts/load-test.ts"
   }
 }

@@ -140,6 +140,18 @@ export class MatchSimulator {
     return { matchId, running: false, stopped: true };
   }
 
+  /**
+   * Immediately halts the local interval timer without querying Postgres.
+   * Used when the process loses its advisory leader lock or its DB connection.
+   */
+  stopLocal(matchId: string): boolean {
+    const timer = this.timers.get(matchId);
+    if (!timer) return false;
+    clearInterval(timer);
+    this.timers.delete(matchId);
+    return true;
+  }
+
   stopAll(): void {
     for (const timer of this.timers.values()) {
       clearInterval(timer);

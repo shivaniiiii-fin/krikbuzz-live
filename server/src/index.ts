@@ -11,6 +11,7 @@ import { loadConfig } from './config.js';
 import { createPool } from './db.js';
 import { getLeaderboardForMatch } from './match/predictions.js';
 import { MatchSimulator } from './match/simulator.js';
+import { createPgLockClient, SimulatorLeaderLock } from './match/simulatorLeader.js';
 import { runMigrations } from './migrate.js';
 import { seedAdmin } from './seedAdmin.js';
 import { MatchWsHub } from './ws/hub.js';
@@ -102,15 +103,42 @@ async function start(): Promise<void> {
   const server = http.createServer(app);
   wsHub.attach(server);
 
+  let demoLeaderLock: SimulatorLeaderLock | null = null;
+
   server.listen(config.port, async () => {
     console.log(`Krikbuzz Live listening on http://localhost:${config.port}`);
 
     if (config.autoStartDemo) {
       try {
-        await simulator.start('demo');
-        console.log(`Demo match simulator started (${config.simTickMs}ms interval).`);
+        // Hold a dedicated session-level PostgreSQL advisory lock so only ONE instance
+        // runs the demo simulator even during overlapping deploys or accidental local runs.
+        // Note: does NOT solve multi-instance WebSocket fan-out (needs Redis pub/sub).
+        demoLeaderLock = new SimulatorLeaderLock({
+          matchId: 'demo',
+          createClient: () => createPgLockClient(config.databaseUrl),
+          onLockLost: (reason) => {
+            console.error(`Demo simulator leadership lost (${reason}); stopping local simulator.`);
+            simulator.stopLocal('demo');
+          },
+        });
+
+        const acquired = await demoLeaderLock.acquire();
+        if (acquired) {
+          await simulator.start('demo');
+          if (!demoLeaderLock.isHeld()) {
+            simulator.stopLocal('demo');
+          } else {
+            console.log(`Demo match simulator started as leader (${config.simTickMs}ms interval).`);
+          }
+        } else {
+          demoLeaderLock = null;
+          console.log(
+            'Demo simulator lock is held by another instance; skipping auto-start on this instance.',
+          );
+        }
       } catch (err) {
-        console.error('Failed to auto-start demo simulator:', err);
+        console.error('Failed to acquire demo simulator leader lock:', err);
+        demoLeaderLock = null;
       }
     }
   });
@@ -119,6 +147,10 @@ async function start(): Promise<void> {
     console.log('Shutting down server...');
     simulator.stopAll();
     await wsHub.close();
+    if (demoLeaderLock) {
+      await demoLeaderLock.release();
+      demoLeaderLock = null;
+    }
     server.close(async () => {
       await pool.end();
       process.exit(0);
